@@ -146,3 +146,11 @@ export function writeCardChunks(bytes, payload) {
 export function blankPng() {
     return base64ToBytes('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
 }
+
+export function sniffImageMime(bytes) {
+    if (isPng(bytes)) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+    if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57 && bytes[9] === 0x45) return 'image/webp';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49) return 'image/gif';
+    return 'application/octet-stream';
+}

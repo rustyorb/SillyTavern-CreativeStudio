@@ -46,3 +46,38 @@ test('no backup yet: nothing to restore, nothing breaks', () => {
     const es = { connectionManager: { profiles: [] } };
     assert.deepEqual(healSettings(es, null), []);
 });
+
+import { attachSettingsBackup, personalLibrary, saveLibrary } from '../src/st/studio-settings.js';
+test('account scoped migration, confirmed writes, stale recovery and deliberate deletion',async () => {
+    const ctx = {extensionSettings:live(),saveSettingsDebounced() {}};
+    const es=ctx.extensionSettings;
+    const prompts={'shared.craft':'custom craft','character.ideate':'my ideas','media.prompts':'my images'};
+    es.creativeStudio.prompts=prompts;
+    let backup=null, fail=false;
+    const storage={readSettingsBackup:async()=>backup,writeSettingsBackup:async v=>{if(fail) throw Error('offline'); backup=structuredClone(v);}};
+    await attachSettingsBackup(ctx,storage);
+    const library=personalLibrary(ctx);
+    assert.equal(library.items.length,1);
+    assert.equal(library.items[0].general,'custom craft');
+    assert.equal(library.items[0].stages.ideate,'my ideas');
+    assert.deepEqual(es.creativeStudio.prompts,prompts);
+    assert.deepEqual(es.creativeStudio.profileIds,['p1']);
+    await saveLibrary(ctx,library,[{...library.items[0],name:'Renamed'}]);
+    const stale=structuredClone(es);
+    fail=true;
+    await assert.rejects(saveLibrary(ctx,personalLibrary(ctx),[]),/offline/);
+    assert.equal(personalLibrary(ctx).items[0].name,'Renamed');
+    fail=false;
+    await saveLibrary(ctx,personalLibrary(ctx),[]);
+    healSettings(stale,backup);
+    assert.deepEqual(stale.creativeStudio.authoring.items,[]);
+    await attachSettingsBackup(ctx,storage);
+    assert.deepEqual(personalLibrary(ctx).items,[]);
+    const other={...ctx,extensionSettings:live()};
+    await attachSettingsBackup(other,{...storage,readSettingsBackup:async()=>null});
+    assert.deepEqual(personalLibrary(other).items,[]);
+    await assert.rejects(saveLibrary(ctx,personalLibrary(ctx),[]),/account/i);
+    backup.settings.authoring.items=[{id:'profile:studio-general',name:'fake',version:2}];
+    const clean=live(); healSettings(clean,backup);
+    assert.equal(clean.creativeStudio.authoring,undefined);
+});

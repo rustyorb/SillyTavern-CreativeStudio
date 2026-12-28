@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TASKS, buildTask, taskSchema } from '../src/ai/tasks.js';
 import { newCharacter, createProject } from '../src/core/project.js';
-import { createStore } from '../src/ui/store.js';
+import { createStore } from '../src/core/store.js';
 import { characterContext } from '../src/ui/field-context.js';
 
 const core = await import('../src/core/remix.js').catch(() => ({}));
@@ -164,4 +164,13 @@ test('expanding a short alternate greeting preserves the other greetings and nev
         ? { alternate_greetings: ['UNWANTED REWRITE of a finished opening.', 'A new letter arrived before dawn.'] }
         : { ...fields(), alternate_greetings: ['The original opening is already long enough.', 'Too short.', 'A third opening is also long enough.'] }) });
     assert.deepEqual(result.character.card.data.alternate_greetings, ['The original opening is already long enough.', 'A new letter arrived before dawn.', 'A third opening is also long enough.']);
+});
+
+test('remix assigns the chosen writer only to its result and carries it through recovery',async()=>{
+    const original=sources(), before=structuredClone(original);
+    const assignment={id:'profile:studio-living',values:{'module:studio-living/relationship':'old friend'}};
+    const got=[];
+    const result=await runner.generateRemix({sources:original,assignment,options:options(),runTask:async(_,args)=>{got.push(args.assignment);return reply(fields());}});
+    assert.deepEqual(original,before); assert.ok(got.length); assert.ok(got.every(a=>a?.id===assignment.id));
+    assert.deepEqual(result.character.authoring.byProfile[assignment.id].values,assignment.values);
 });

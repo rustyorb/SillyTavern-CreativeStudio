@@ -115,27 +115,29 @@ export function TextArea({ label, value, onChange, rows = 6, hint, counter, acti
 }
 
 /** Editable list of strings (tags, keys, greetings). */
-export function StringList({ label, items, onChange, multiline, placeholder, hint, actions, addLabel = 'Add' }) {
+export function StringList({ label, items, onChange, multiline, placeholder, hint, actions, renderAfter, onMove, onRemove, addLabel = 'Add' }) {
     const list = items ?? [];
     const set = (i, v) => onChange(list.map((x, j) => (j === i ? v : x)));
     const move = (i, d) => {
         const j = i + d;
         if (j < 0 || j >= list.length) return;
+        if(onMove){onMove(i,j);return}
         const next = [...list];
         [next[i], next[j]] = [next[j], next[i]];
         onChange(next);
     };
     return html`<${Field} label=${`${label} (${list.length})`} hint=${hint} meta=${actions} wide>
         <div class="cs-strlist">
-            ${list.map((item, i) => html`<div class="cs-strlist-row" key=${i}>
+            ${list.map((item, i) => html`<div class="cs-strlist-row" key=${i} style=${renderAfter?'flex-wrap:wrap':undefined}>
                 ${multiline
                     ? html`<textarea class="text_pole cs-textarea" rows="4" value=${item} onInput=${e => set(i, e.currentTarget.value)}></textarea>`
                     : html`<input class="text_pole cs-input" value=${item} onInput=${e => set(i, e.currentTarget.value)} />`}
                 <div class="cs-strlist-tools">
                     <${Button} small icon="arrow-up" title="Move up" onClick=${() => move(i, -1)} disabled=${i === 0} />
                     <${Button} small icon="arrow-down" title="Move down" onClick=${() => move(i, 1)} disabled=${i === list.length - 1} />
-                    <${Button} small icon="trash" title="Remove" kind="danger" onClick=${() => onChange(list.filter((_, j) => j !== i))} />
+                    <${Button} small icon="trash" title="Remove" kind="danger" onClick=${() => onRemove?onRemove(i):onChange(list.filter((_, j) => j !== i))} />
                 </div>
+                ${renderAfter&&html`<div style="flex-basis:100%;width:100%">${renderAfter(item,i)}</div>`}
             </div>`)}
             <${Button} small icon="plus" label=${addLabel} onClick=${() => onChange([...list, placeholder ?? ''])} />
         </div>
@@ -223,19 +225,57 @@ export function Section({ title, children, open: initial = true, right, id }) {
     </section>`;
 }
 
+/** Shared disclosure for the scrolling workshop row, project tree and toolbars. */
+export function Flyout({ label, icon, trigger, buttonClass = 'cs-btn cs-btn-sm', menuClass, onOpen, children }) {
+    const ref = useRef(null);
+    const [at, setAt] = useState(null);
+    const close = () => { setAt(null); ref.current?.firstElementChild.focus(); };
+    const toggle = e => {
+        if (at) return close();
+        const box = e.currentTarget.getBoundingClientRect();
+        const top = Math.min(box.bottom + 4, innerHeight / 2);
+        setAt({ top, '--cs-menu-top': `${top}px`, left: Math.max(8, Math.min(box.left, innerWidth - 328)) });
+        onOpen?.();
+    };
+    useEffect(() => {
+        if (!at) return;
+        const outside = e => { if (!ref.current?.contains(e.target)) setAt(null); };
+        const resize = () => close();
+        ref.current.lastElementChild.querySelector('button:not(:disabled), select')?.focus();
+        document.addEventListener('mousedown', outside, true);
+        document.addEventListener('focusin', outside, true);
+        window.addEventListener('resize', resize);
+        return () => {
+            document.removeEventListener('mousedown', outside, true);
+            document.removeEventListener('focusin', outside, true);
+            window.removeEventListener('resize', resize);
+        };
+    }, [at]);
+    return html`<div class="cs-flyout" ref=${ref} onKeyDown=${e => {
+        if (at && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    }}>
+        <button class=${buttonClass} title=${label} aria-expanded=${!!at} onClick=${toggle}>
+            <${Icon} name=${icon} />${trigger ?? label}
+        </button>
+        ${at && html`<div class=${cx('cs-projsw-menu', menuClass)} style=${at} role="group" aria-label=${label}
+            onClick=${e => { if (e.target.closest('button')) close(); }}>${children}</div>`}
+    </div>`;
+}
+
 /** Modal dialog rendered inside the studio (ST popups are used for simple prompts). */
 export function Modal({ title, onClose, children, footer, wide }) {
     const ref = useRef(null);
     useEffect(() => {
         const prev = document.activeElement;
         ref.current?.querySelector('input, textarea, select, button')?.focus();
-        return () => prev?.focus?.();
+        return () => (prev?.isConnected ? prev : document.querySelector('.cs-projsw-btn'))?.focus();
     }, []);
     return html`<div class="cs-modal-backdrop" onMouseDown=${e => e.target === e.currentTarget && onClose()}
         onKeyDown=${e => {
             if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
             if (e.key === 'Tab') {
-                const items = [...(ref.current?.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]') ?? [])].filter(el => el.getClientRects().length);
+                const items = [...(ref.current?.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, a[href], [tabindex="0"]') ?? [])]
+                    .filter(el => !el.matches(':disabled') && (el.checkVisibility?.() ?? el.getClientRects().length));
                 const first = items[0];
                 const last = items.at(-1);
                 if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }

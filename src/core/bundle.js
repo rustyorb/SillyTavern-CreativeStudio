@@ -3,10 +3,11 @@
 
 import { utf8Encode, utf8Decode, clone } from './bytes.js';
 import { exportCard } from './cardio.js';
+import { isolateCreative } from './creative-backup.js';
 import { isPng, readCardChunks } from './png.js';
 import { detectCardVersion } from './card.js';
 import { unzipSync } from '../../vendor/fflate.mjs';
-import { artifactName, dependencyReport, cardForSt, PROJECT_SCHEMA } from './project.js';
+import { artifactName, dependencyReport, cardForSt, ownedAdjustmentChats, PROJECT_SCHEMA } from './project.js';
 import { KINDS, stripSensitive } from './preset.js';
 
 
@@ -21,21 +22,28 @@ const safe = s => String(s || 'untitled').replace(/[\\/:*?"<>|]+/g, '_').trim().
 export function buildBundle(project, opts = {}) {
     const files = {};
     const notes = [];
-    const put = (path, value) => { files[path] = typeof value === 'string' ? utf8Encode(value) : value; };
+    const paths = new Map();
+    const put = (path, value, source = path) => {
+        const key = path.toLowerCase();
+        if (paths.has(key)) throw Error(`“${paths.get(key)}” and “${source}” both export to ${path}. Rename one and retry.`);
+        paths.set(key, source);
+        files[path] = typeof value === 'string' ? utf8Encode(value) : value;
+    };
     const entries = [];
     const cardFormat = opts.cardFormat ?? 'png-v3';
 
     // Each card names its lorebook by the file name it has in this bundle, so ST links them on import.
     const worldOf = lb => safe(lb.name);
     const cards = new Map(project.characters.map(c => [c.id, cardForSt(project, c, worldOf)]));
+    const usedNames=new Set();
     for (const c of project.characters) {
-        const name = safe(c.card.data.name);
+        const base=safe(c.card.data.name);let name=base,suffix=2;while(usedNames.has(name.toLowerCase()))name=`${base}-${suffix++}`;usedNames.add(name.toLowerCase());
         const r = exportCard(cardFormat, { card: cards.get(c.id), topLevelExtras: c.topLevelExtras, image: opts.images?.[c.id] ?? null });
         put(`characters/${name}.png`, r.bytes);
         notes.push(...r.notes.map(n => `${name}: ${n}`));
         entries.push({ type: 'character', name: c.card.data.name, path: `characters/${name}.png`, format: cardFormat, embeddedLorebook: !!c.card.data.character_book?.entries?.length, scopedRegex: c.card.data.extensions?.regex_scripts?.length ?? 0 });
         if (opts.includeCharx) {
-            const x = exportCard('charx', { card: cards.get(c.id), topLevelExtras: c.topLevelExtras, image: opts.images?.[c.id] ?? null, assetFiles: opts.assetFiles?.[c.id] ?? {} });
+            const x = exportCard('charx', { card: cards.get(c.id), topLevelExtras: c.topLevelExtras, image: opts.images?.[c.id] ?? null, assetFiles: opts.assetFiles?.[c.id] ?? {}, ...opts.openings?.[c.id] });
             put(`characters/${name}.charx`, x.bytes);
             entries.push({ type: 'character-charx', name: c.card.data.name, path: `characters/${name}.charx` });
         }
@@ -44,7 +52,7 @@ export function buildBundle(project, opts = {}) {
         const name = safe(lb.name);
         const data = clone(lb.data);
         delete data.originalData;
-        put(`worlds/${name}.json`, JSON.stringify(data, null, 4));
+        put(`worlds/${name}.json`, JSON.stringify(data, null, 4), lb.name);
         const linkedBy = project.characters.filter(c => cards.get(c.id).data.extensions?.world === name).map(c => c.card.data.name);
         entries.push({ type: 'lorebook', name: lb.name, path: `worlds/${name}.json`, entries: Object.keys(data.entries ?? {}).length, linkedBy });
     }
@@ -54,7 +62,7 @@ export function buildBundle(project, opts = {}) {
         if (pr.kind === 'cc') data = stripSensitive(data);
         if (['instruct', 'context', 'sysprompt', 'reasoning'].includes(pr.kind)) data.name = pr.name;
         const folder = { cc: 'OpenAI Settings', textgen: 'TextGen Settings', instruct: 'instruct', context: 'context', sysprompt: 'sysprompt', reasoning: 'reasoning' }[pr.kind];
-        put(`presets/${folder}/${name}.json`, JSON.stringify(data, null, 4));
+        put(`presets/${folder}/${name}.json`, JSON.stringify(data, null, 4), pr.name);
         entries.push({ type: 'preset', kind: pr.kind, apiId: KINDS[pr.kind].apiId, name: pr.name, path: `presets/${folder}/${name}.json`, presetRegex: data.extensions?.regex_scripts?.length ?? 0 });
     }
     if (project.regexScripts.length) {
@@ -63,7 +71,7 @@ export function buildBundle(project, opts = {}) {
     }
     for (const s of project.qrSets) {
         const name = safe(s.data.name);
-        put(`quick-replies/${name}.json`, JSON.stringify(s.data, null, 4));
+        put(`quick-replies/${name}.json`, JSON.stringify(s.data, null, 4), s.data.name);
         entries.push({ type: 'quick-reply-set', name: s.data.name, path: `quick-replies/${name}.json`, buttons: s.data.qrList.length, links: { global: s.links?.global ?? true, characters: (s.links?.characters ?? []).map(id => project.characters.find(c => c.id === id)?.card.data.name).filter(Boolean) } });
     }
     for (const cp of project.connectionProfiles) {
@@ -84,6 +92,8 @@ export function buildBundle(project, opts = {}) {
     put('manifest.json', JSON.stringify(manifest, null, 2));
     put('README.md', readme(project, manifest, deps));
     const studio = clone(project);
+    isolateCreative(studio);
+    studio.adjustmentChats = ownedAdjustmentChats(studio);
     studio.history = studio.history.slice(-500);
     put('project.studio.json', JSON.stringify(studio));
     return { files, manifest, notes };
@@ -99,7 +109,7 @@ function readme(project, manifest, deps) {
     const L = [];
     L.push(`# ${project.name}`, '');
     if (project.premise) L.push(project.premise, '');
-    L.push(`Built with Creative Studio for SillyTavern ${manifest.target.version}. This bundle contains SillyTavern-native files. Install them in the order below.`, '');
+    L.push(`Built with Creative Studio for SillyTavern ${manifest.target.version}. Private backup: project.studio.json includes history, editing conversations, pinned writing, private evidence and pending changes. Share only approved native cards and World Info files. Install them in the order below.`, '');
     const by = t => manifest.entries.filter(e => e.type === t);
     let n = 1;
     if (by('preset').length) {
@@ -128,7 +138,7 @@ function readme(project, manifest, deps) {
             L.push(`- \`${e.path}\` — “${e.name}”: Characters → Import (PNG).${e.embeddedLorebook ? ' It has an embedded lorebook; accept ST’s prompt to import it.' : ''}${e.scopedRegex ? ` It carries ${e.scopedRegex} character-scoped regex script(s); allow them when ST asks.` : ''}`);
         }
         const charx = by('character-charx');
-        if (charx.length) L.push(`- CHARX copies (${charx.map(e => `\`${e.path}\``).join(', ')}) carry embedded assets; ST imports CHARX (icon → avatar, emotions → sprites, backgrounds) but cannot export it.`);
+        if (charx.length) L.push(`- CHARX copies (${charx.map(e => `\`${e.path}\``).join(', ')}) carry embedded assets and opening illustrations; import these for portable illustrated greetings. PNG copies only contain local opening image links. ST imports CHARX but cannot export it.`);
         L.push('');
     }
     if (by('regex').length) {
@@ -149,7 +159,7 @@ function readme(project, manifest, deps) {
     }
     const missing = deps.flatMap(d => d.missing.map(m => `${d.name}: ${m}`));
     if (missing.length) L.push('## Missing links (fix before sharing)', '', ...missing.map(m => `- ${m}`), '');
-    L.push('## Re-opening in Creative Studio', '', '`project.studio.json` is the full project (including history and AI proposals). Import it from the Project area.', '');
+    L.push('## Re-opening in Creative Studio', '', '`project.studio.json` is the full project (including history and AI proposals). Import it from Home → Project details & notes.', '');
     return L.join('\n');
 }
 

@@ -1,0 +1,207 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Creative Studio scene illustration — TEST harness</title>
+<link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#17151d;color:#e9e4f3;font:16px system-ui}header{padding:18px;background:#373046}#root{max-width:1100px;margin:auto;padding:20px}.cs-studio{position:static!important;display:block!important;--cs-bg:#201d27;--cs-line:#50465e;--cs-text:#e9e4f3;--cs-dim:#bab0c9;--cs-accent:#80d6c3}#test-report{white-space:pre-wrap} .cs-modal-overlay{z-index:1000}</style></head><body>
+<header><strong>Browser integration TEST harness — fake LLM and image-service responses, no real API calls or charges.</strong><pre id="test-report">Loading…</pre></header>
+<button id="options_button" type="button">More</button><div id="options" style="display:none"><div class="options-content"><a id="option_regenerate" role="button" tabindex="0">Regenerate</a><a id="option_continue" role="button" tabindex="0">Continue</a></div></div>
+<div id="root" class="cs-studio"></div>
+<script type="module">
+import { html, render, useState, useEffect } from '/vendor/preact-htm.mjs';
+import { CharacterPictures } from '/src/ui/character-pictures.js';
+import { createProject, newCharacter } from '/src/core/project.js';
+import { createStore } from '/src/core/store.js';
+import { base64ToBytes, bytesToBase64 } from '/src/core/bytes.js';
+import { writeCardChunks, extractChunks } from '/src/core/png.js';
+import { setNanoSessionKey } from '/src/st/nanogpt.js';
+
+const realFetch = window.fetch.bind(window);
+const calls = [];
+const stFiles = new Map();
+let mode = 'success', pending = null, pendingComfy = null, comfySignal = null;
+
+const events = new Map();
+function event(name) { for (const fn of events.get(name) ?? []) fn(); }
+function image(label, background) {
+    const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 640;
+    const g = canvas.getContext('2d'); g.fillStyle = background; g.fillRect(0,0,512,640);
+    g.fillStyle = '#e6d4c4'; g.beginPath();g.arc(256,220,80,0,Math.PI*2);g.fill();
+    g.fillStyle = '#aaa2c8';g.fillRect(170,120,172,70);g.fillRect(170,170,28,130);g.fillRect(314,170,28,130);
+    g.fillStyle = '#252337';g.fillRect(175,305,162,245);g.fillStyle='#e8bd71';g.fillRect(215,218,14,8);g.fillRect(284,218,14,8);
+    g.fillStyle = '#fff';g.font='bold 22px system-ui';g.textAlign='center';g.fillText(label,256,590);g.font='16px system-ui';g.fillText('Synthetic browser-test fixture',256,620);
+    return canvas.toDataURL('image/png');
+}
+const originalUrl = image('TEST REFERENCE', '#665580');
+const outputUrl = image('TEST SCENE OUTPUT', '#254d62');
+const original = writeCardChunks(base64ToBytes(originalUrl.split(',')[1]), { chara: JSON.stringify({ secret_card_metadata: 'must-not-leave-the-browser' }) });
+const model = { id: 'bytedance/seedream-v5.5', name: 'Fixture editor', capabilities: {image_generation:true,image_to_image:true}, architecture: { input_modalities: ['text', 'image'] }, supported_parameters: { resolutions: ['1k','2k'], max_input_images: 1 } };
+const textModel = { id:'fixture-text-only', name:'Fixture text generator', capabilities:{image_generation:true,image_to_image:false}, architecture:{modality:'text->image',input_modalities:['text'],output_modalities:['image']},supported_parameters:{resolutions:['auto','768x1024']} };
+const metadata = { ...model, endpoints: [{ supported_parameters: model.supported_parameters, input_reference_constraints: { max_items:1, route: { min_width:8,min_height:8,max_bytes:10000000,formats:['png'] } } }] };
+const ctx = {
+    characterId:0, characters:[{ avatar:'mara.png',name:'Mara' }], getCurrentChatId:()=> 'fixture-chat',
+    chat:[{ name:'You',is_user:true,mes:'Let us leave the library.' },{name:'Mara',mes:'She puts on a black coat and waits at the rainy railway platform.'}],
+    mainApi:'openai', onlineStatus:'fixture-model',getChatCompletionModel:()=> 'fixture-text-model',
+    extensionSettings:{ creativeStudio:{ image:{ backend:'nanogpt',nanoModel:model.id,nanoResolution:'auto',sceneMessages:12 } } },
+    saveSettingsDebounced(){},getRequestHeaders:()=>({'Content-Type':'application/json','X-CSRF-Token':'fixture-csrf'}),
+    eventTypes:{MESSAGE_SENT:'message_sent',MESSAGE_RECEIVED:'message_received',CHAT_CHANGED:'chat_changed'},eventSource:{on(type,fn){if(!events.has(type))events.set(type,new Set());events.get(type).add(fn)},removeListener(type,fn){events.get(type)?.delete(fn)}},
+    async generateRaw(args){
+        if(args.jsonSchema?.name==='scene_update'){
+            calls.push({type:'update',args});
+            return JSON.stringify({reset:false,changes:[{field:'environment',op:'set',value:'railway platform',confidence:'established'}]});
+        }
+        calls.push({type:'llm',args}); if(mode==='slow-llm')return new Promise(resolve=>{pending=resolve}); return JSON.stringify({ scene:'Mara in a black coat at a rainy railway platform.', instruction:'Use the attached portrait as the character identity and anime art-style reference. Show her in a black coat, standing at the rainy railway platform, with a worried glance and waist-up framing.' });},
+};
+let savedChat=structuredClone(ctx.chat);
+ctx.saveChat=async()=>{await fetch('/api/chats/save',{method:'POST',body:JSON.stringify({chat:ctx.chat})})};
+window.SillyTavern={getContext:()=>({...ctx})};
+setNanoSessionKey('fixture-only-not-a-real-key',ctx);
+window.fetch=async(url,options={})=>{
+    if(String(url)==='/api/users/me')return Response.json({handle:'creative-studio-fixture-account'});
+    if(String(url)==='/api/chats/get'){calls.push({type:'chat-read',body:JSON.parse(options.body)});return Response.json([{chat_metadata:{}},...savedChat]);}
+    if(String(url)==='/api/chats/save'){calls.push({type:'chat-save'});if(mode!=='save-error')savedChat=JSON.parse(options.body).chat;return Response.json({});}
+    if(String(url)==='/api/characters/export') {
+        calls.push({type:'character-export',body:JSON.parse(options.body)});
+
+        return new Response(writeCardChunks(original,{chara:JSON.stringify(character.card.data)}),{headers:{'Content-Type':'image/png'}});
+    }
+    if(String(url).startsWith('/api/sprites/get?'))return Response.json([]);
+    if(String(url)==='/api/files/upload') {
+        const body=JSON.parse(options.body),bytes=base64ToBytes(body.data);stFiles.set('/user/files/'+body.name,bytes);
+        const path='/user/files/'+body.name;await realFetch(path,{method:'POST',body:bytes});return Response.json({path:path.slice(1)});
+    }
+    if(stFiles.has(String(url)))return new Response(stFiles.get(String(url)),{headers:{'Content-Type':String(url).endsWith('.json')?'application/json':'image/png'}});
+    if(String(url).startsWith('/user/files/'))return new Response('',{status:404});
+    if(String(url).startsWith('https://api.nano-gpt.com')){
+        if(String(url).endsWith('/models'))return Response.json({data:[model,textModel]});
+        if(String(url).endsWith('/endpoints'))return Response.json(String(url).includes('/fixture-text-only/')?textModel:metadata);
+        if(String(url).endsWith('/images')){
+            calls.push({type:'image',body:JSON.parse(options.body),headers:options.headers});
+            if(mode==='provider-error')return new Response('failure',{status:502});
+            return Response.json({data:[{b64_json:outputUrl.split(',')[1]}]});
+        }
+        throw new Error('Unexpected NanoGPT test request');
+    }
+    if(String(url)==='/api/sd/comfy/generate') {
+        comfySignal=options.signal;
+        return new Promise(resolve=>{pendingComfy=()=>resolve(Response.json({data:outputUrl.split(',')[1]}))});
+    }
+    if(String(url).startsWith('/api/secrets/'))return Response.json({api_key_nanogpt:[]});
+    return realFetch(url,options);
+};
+const project=createProject('Scene browser test');const character=newCharacter('Mara');character.origin={kind:'st',avatar:'mara.png'};character.avatarMediaId='original';
+character.card.data.description='An adult silver-haired woman with amber eyes.';
+project.characters=[character];project.workspace={characterId:character.id};project.media=[{id:'original',kind:'image',role:'avatar',url:originalUrl}];
+const store=createStore(project);
+const env={toast(...args){calls.push({type:'toast',args})},confirm:async(_,text)=>{calls.push({type:'confirm',text});return mode==='dismiss'?undefined:true},storage:{
+    loadMediaBytes:async(url)=>url===originalUrl?original:new Uint8Array(await(await realFetch(url)).arrayBuffer()),
+    saveMedia:async(_project,id,_ext,bytes)=>{const path='/__test_media/'+id+'.png';await realFetch(path,{method:'POST',body:bytes});return path;}
+}};
+function Host(){const[p,setP]=useState(store.get());useEffect(()=>{setP(store.get());const unsubscribe=store.subscribe(setP);window.sceneHarnessReady=true;return()=>{window.sceneHarnessReady=false;unsubscribe()}},[]);return html`<${CharacterPictures} store=${store} env=${env} project=${p} ch=${p.characters[0]} />`;}
+render(html`<${Host}/>`,document.querySelector('#root'));
+const waitFor=async(check)=>{for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,25));}throw new Error('Timed out waiting for browser UI');};
+const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+const assert=(ok,message)=>{if(!ok)throw new Error(message)};
+window.runContinuityTests=async phase=>{
+    const key='fixture-restored-host';
+    const inputs=()=>calls.filter(c=>c.type==='update').map(c=>JSON.parse(c.args.prompt.find(m=>m.role==='user').content));
+    if(phase==='more'){
+        await window.runMoreMenuTests({scenario:'existing'});
+        assert(inputs().length===1&&inputs()[0].messages.length===3,'initial update includes trailing user action');
+        const {getStudioRuntime}=await import('/src/st/studio-runtime.js');
+        const saved=(await getStudioRuntime()).store.get();
+        assert(saved.media.length===2&&saved.characters[0].avatarMediaId==='original','More kept gallery and avatar');
+        // Only the synthetic host is restored here. The extension must recover its own checkpoint.
+        sessionStorage.setItem(key,JSON.stringify({chat:savedChat,project:saved}));
+        return 'PASS More baseline; reload now';
+    }
+    const restored=JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.removeItem(key);
+    ctx.chat=restored.chat;
+    const first=ctx.chat[1].extra.media[0].url;
+    ctx.chat[1].extra.token_count=123;
+    ctx.chat.push({is_user:true,name:'You',mes:'I turn toward the clock.'});
+    render(null,document.querySelector('#root'));
+    store.reset(restored.project);
+    render(html`<${Host}/>`,document.querySelector('#root'));
+    await waitFor(()=>window.sceneHarnessReady);
+    const picture=()=>button('Illustrate current scene');
+    for(const size of [3,4]){
+        await waitFor(()=>picture()&&!picture().disabled);
+        picture().click();
+        await waitFor(()=>store.get().media.length===size&&!picture().disabled);
+        assert(inputs().length===1&&inputs()[0].messages.length===1&&inputs()[0].messages[0].text===ctx.chat[3].mes,'only new user turn, no redraw replay');
+        assert(inputs()[0].state.environment.value==='railway platform','facts survived reload');
+        assert(!calls.some(c=>c.type==='chat-save'),'Pictures never saves chat');
+    }
+    ctx.chat.push({name:'Mara',mes:'She turns to follow.'});
+    await window.runMoreMenuTests({scenario:'return'});
+    assert(inputs().length===2&&inputs()[1].messages.length===1&&inputs()[1].messages[0].text===ctx.chat[4].mes,'only new reply');
+    const {getStudioRuntime}=await import('/src/st/studio-runtime.js');
+    const saved=(await getStudioRuntime()).store.get();
+    assert(saved.media.length===5&&saved.characters[0].avatarMediaId==='original','both gallery outputs and original retained');
+    assert(savedChat[1].extra.media[0].url===first&&savedChat[4].extra.media[0].url===saved.media.at(-1).url,'exact attachments retained');
+    assert(calls.filter(c=>c.type==='image').length===3,'one image per request');
+    return 'PASS reload, Pictures redraw and return to More';
+};
+
+window.runConsentTests=async()=>{
+    const picture=()=>button('Illustrate current scene');
+    const requests=()=>calls.filter(c=>['update','llm','image'].includes(c.type)).length;
+    await waitFor(()=>picture()&&!picture().disabled);
+    picture().click();await waitFor(()=>document.querySelector('.cs-scene-result img')?.naturalWidth>0);
+    assert(requests()===3&&!calls.some(c=>c.type==='confirm'),'single window without confirmation');
+    const prompt=JSON.stringify(ctx.extensionPrompts);
+    ctx.chat.push(...Array.from({length:15},(_,i)=>({mes:`turn ${i}`})));
+    event('message_sent');event('message_received');event('chat_changed');
+    await waitFor(()=>!picture().disabled);
+    assert(requests()===3&&JSON.stringify(ctx.extensionPrompts)===prompt,'ordinary chat has no scene side effects');
+    mode='dismiss';picture().click();
+    await waitFor(()=>calls.some(c=>c.type==='confirm')&&!picture().disabled);
+    assert(requests()===3,'Pictures dismissal stops before inference');
+    ctx.POPUP_TYPE={CONFIRM:1};ctx.callGenericPopup=async text=>{calls.push({type:'confirm',text});return null};
+    await window.runMoreMenuTests({scenario:'dismiss'});
+    const confirmations=calls.filter(c=>c.type==='confirm');
+    assert(confirmations.length===2&&confirmations.every(c=>/1[56] new messages.*2 text requests.*image direction/.test(c.text)),'both routes disclose the gap');
+    assert(requests()===3,'More dismissal stops before inference');
+    return 'PASS ordinary activity and both dismissals sent nothing';
+};
+
+window.runSceneTests=async()=>{
+    const results=[];await waitFor(()=>button('Illustrate current scene')&&!button('Illustrate current scene').disabled);
+    button('Illustrate current scene').click();await waitFor(()=>document.querySelector('.cs-scene-result img')?.naturalWidth>0);
+    const request=calls.find(x=>x.type==='image');assert(request,'image API called');assert(calls.filter(x=>x.type==='llm').length===1,'one direction call');
+    assert(calls.filter(c=>c.type==='update').length===1&&!calls.some(c=>c.type==='confirm'),'one initial update without confirmation');
+    assert(/first-person user POV/i.test(request.body.prompt),'image request has fixed user POV');
+    assert(/never show the user's face/i.test(request.body.prompt)&&/hands or arms may appear/i.test(request.body.prompt),'preview permits contact but hides the user face');
+    assert(/first-person user POV/i.test(JSON.stringify(calls.find(x=>x.type==='llm').args.prompt)),'LLM receives fixed user POV');
+    assert(request.body.input_references.length===1,'portrait attached');assert(request.body.prompt.includes('black coat'),'scene changes included');
+    assert(!request.headers['X-CSRF-Token'],'local CSRF not leaked');
+    const chunks=extractChunks(base64ToBytes(request.body.input_references[0].split(',')[1]));assert(!chunks.some(x=>x.name==='tEXt'),'card metadata removed');
+    assert(store.get().characters[0].avatarMediaId==='original','avatar unchanged');assert(store.get().media.length===2,'scene saved to gallery');
+    assert(!JSON.stringify(store.get()).includes('fixture-only-not-a-real-key'),'key absent from project');
+    assert(!JSON.stringify(ctx.extensionSettings).includes('fixture-only-not-a-real-key'),'key absent from settings');
+    results.push('PASS one-click real UI → LLM fixture → reference-edit API fixture → visible saved image');
+    results.push('PASS portrait metadata stripped; original avatar unchanged; no secret persisted');
+    mode='provider-error';await waitFor(()=>button('Illustrate current scene')&&!button('Illustrate current scene').disabled);button('Illustrate current scene').click();await waitFor(()=>document.body.innerText.includes('HTTP 502')&&button('Illustrate current scene')&&!button('Illustrate current scene').disabled);
+    assert(store.get().media.length===2,'provider failure saved no image');results.push('PASS provider failure has no text-only fallback or fake success');
+    mode='slow-llm';button('Illustrate current scene').click();await waitFor(()=>pending&&button('Cancel scene illustration'));
+    const count=calls.filter(x=>x.type==='image').length;button('Cancel scene illustration').click();await waitFor(()=>button('Illustrate current scene')&&!button('Illustrate current scene').disabled);
+    assert(calls.filter(x=>x.type==='image').length===count,'cancel caused no image call');pending?.('{}');pending=null;results.push('PASS cancel during LLM prevents paid image request');
+    Object.assign(ctx.extensionSettings.creativeStudio.image,{backend:'comfy',ckpt:'fixture.safetensors',url:'http://comfy.invalid',transparentSprites:false});
+    store.update(p=>({...p}),'test backend',{history:false});
+    await waitFor(()=>button('Generate one expression')&&!button('Generate one expression').disabled);button('Generate one expression').click();
+    await waitFor(()=>pendingComfy);event('chat_changed');assert(!comfySignal.aborted,'chat listener must not abort expression controller');
+    pendingComfy();await waitFor(()=>Object.keys(store.get().characters[0].sprites??{}).length===1);
+    results.push('PASS chat changes cancel scenes without aborting independent ComfyUI expressions');
+    Object.assign(ctx.extensionSettings.creativeStudio.image,{backend:'nanogpt'});store.update(p=>({...p}),'test backend',{history:false});
+    mode='success';await waitFor(()=>button('Illustrate current scene')&&!button('Illustrate current scene').disabled);button('Illustrate current scene').click();await waitFor(()=>document.querySelector('.cs-scene-result img')?.naturalWidth>0);
+    document.querySelector('#test-report').textContent=results.join('\n');window.browserResults=results;return results;
+};
+window.sceneHarness={store,ctx,calls,event};document.querySelector('#test-report').textContent='Ready. Run await window.runSceneTests() in the browser console.';
+document.querySelector('#options_button').addEventListener('click',()=>{const menu=document.querySelector('#options');menu.style.display=menu.style.display==='none'?'block':'none';});
+let continues=0;document.querySelector('#option_continue').addEventListener('click',()=>continues++);
+window.toastr={error(message){calls.push({type:'shortcut-error',message})},success(message){calls.push({type:'shortcut-success',message})},info(message){calls.push({type:'shortcut-info',message})}};
+window.sceneHarness={store,ctx,calls,event,env,stFiles,realFetch,original,project,character,setMode:value=>{mode=value},setSavedChat:value=>{savedChat=structuredClone(value)},getSavedChat:()=>savedChat};
+await import('/tests/browser/chat-menu-tests.js');
+await import('/tests/browser/portrait-tests.js');
+await import('/tests/browser/opening-tests.js');
+await import('/tests/browser/opening-portability-tests.js');
+await import('/tests/browser/opening-corruption-tests.js');
+</script></body></html>

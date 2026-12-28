@@ -125,3 +125,39 @@ test('pictures follow the content level: SFW keeps it safe, mature keeps out nud
     const real = composePrompt({ prompt: 'a keeper', family: 'realistic', rating: imageRating('mature') });
     assert.match(real.negative, /^nude, nipples, explicit/);
 });
+
+import { registry } from '../src/ai/authoring-library.js';
+import { resolveAuthoring } from '../src/ai/authoring-context.js';
+
+test('authoring may narrow the project but never changes it or image permission', () => {
+    const p = { settings:{content:'adult'} };
+    const pick = (name,level=contentOf(p)) => resolveAuthoring(registry(),{id:'profile:studio-'+name},level);
+    for (const level of ['sfw','mature']) assert.throws(() => pick('challenge',level),/Adult/);
+    assert.equal(pick('living').content,'sfw');
+    assert.equal(pick('general').content,'adult');
+    assert.equal(imageRating(contentOf(p)),'unrestricted');
+});
+
+import { prepareTask } from '../src/ai/tasks.js';
+const blank={id:'profile:blank',name:'Blank',version:1,fields:{description:'Terse only.'}};
+test('no inherited craft, plot or word targets on either side or schema', () => {
+    const writer=resolveAuthoring(registry([blank]),blank,'sfw');
+    const overrides={'shared.craft':'global sentinel','character.ideate':'secret','media.prompts':'other sentinel'};
+    for (const task of ['project.premise','character.ideate','character.expand','character.critique','character.greetings']) {
+        const req=prepareTask(task,{writer,card:card(),count:1},{overrides});
+        assert.doesNotMatch(JSON.stringify(req),/secret|conflict|contradiction|pressure|global sentinel|120-220|stock phrases|fixed rhythm/);
+        assert.match(req.system,/No sexual content/);
+        assert.ok(req.schema.required.length);
+    }
+    assert.match(prepareTask('media.prompts',{card:card()},{overrides}).system,/other sentinel/);
+    assert.match(prepareTask('character.ideate',{writer,count:3}).user,/3 distinct/);
+});
+test('critic reads all actual openings, voice and full linked material; no oversized requests', () => {
+    const c=card(); Object.assign(c.data,{first_mes:'start',alternate_greetings:['two','defect'],group_only_greetings:['group']});
+    const args={writer:resolveAuthoring(registry(),{id:'profile:studio-living'},'adult'),card:c,voiceDirection:'unique voice',lore:[{content:'a'.repeat(900)+'last'}]};
+    const req=prepareTask('character.critique',args);
+    assert.match(req.user,/First message[\s\S]*start[\s\S]*Alternate 2: defect[\s\S]*Group 1: group[\s\S]*last/);
+    assert.match(req.system,/unique voice/);
+    c.data.alternate_greetings.push('X'.repeat(70000));
+    assert.throws(()=>prepareTask('character.critique',args),/60000/);
+});

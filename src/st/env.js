@@ -65,11 +65,11 @@ export async function createEnvironment() {
 
     const saveListeners = new Set();
     const toastListeners = new Set();
-    let saveState = { status: 'idle', label: 'Saved' };
+    let saveState = { status: 'new', label: 'Not saved' };
     let store = null;
     let timer = null;
     let saving = null;
-    let dirty = false;
+    let generation = 0;
     let baseRevision;
     let baseProjectId;
 
@@ -81,20 +81,31 @@ export async function createEnvironment() {
     async function saveNow() {
         if (!store) return;
         clearTimeout(timer);
-        if (saving) await saving;
-        if (!dirty && saveState.status !== 'error') return;
-        dirty = false;
-        setSaveState({ status: 'saving', label: 'Saving…' });
+        const edit = generation;
         const current = store.get();
-        if (baseRevision === undefined || baseProjectId !== current.id) { baseRevision = current.revision ?? null; baseProjectId = current.id; }
-        saving = storage.saveProject(current, { baseRevision: baseRevision ?? undefined }).then(r => {
-            if (r.revision) baseRevision = r.revision;
-            if (r.conflict) toastListeners.forEach(l => l({ text: 'Another tab or device saved this project meanwhile. Their version was kept as a snapshot (Inspector → Snapshots) before saving yours.', kind: 'error', ms: 10000 }));
-            if (r.where === 'server') setSaveState({ status: 'idle', label: 'Saved', detail: `Saved to SillyTavern user files at ${new Date().toLocaleTimeString()}` });
-            else setSaveState({ status: 'error', label: 'Saved locally only', detail: `Server save failed (${r.error}); a copy is in this browser. Will retry on next change.` });
-        }).catch(e => setSaveState({ status: 'error', label: 'Save failed', detail: e.message }))
-            .finally(() => { saving = null; });
-        return saving;
+        while (saving) {
+            const pending = saving;
+            const result = await pending.promise;
+            if (pending.edit === edit || edit !== generation) return edit === generation ? result : saveState;
+        }
+        if (saveState.where === 'server') return saveState;
+        setSaveState({ status: 'saving', label: 'Saving…' });
+        if (baseProjectId !== current.id) {
+            baseProjectId = current.id;
+            baseRevision = current.revision;
+        }
+        const promise = storage.saveProject(current, { baseRevision }).then(r => {
+            if (r.where === 'server' && baseProjectId === current.id) baseRevision = r.revision;
+            if (edit !== generation) return;
+            if (r.conflict) env.toast('Another tab saved this project. Its version was kept in Inspector → Snapshots.', 'error', 10000);
+            setSaveState(r.where === 'server'
+                ? { ...r, status: 'idle', label: 'Saved', detail: 'Saved to SillyTavern user files' }
+                : { ...r, status: 'error', label: 'Saved locally only', detail: `Server save failed (${r.error}). Only in this browser on this device. Retry save.` });
+        }).catch(e => {
+            if (edit === generation) setSaveState({ where: 'failed', status: 'error', label: 'Save failed', detail: e.message });
+        }).finally(() => { saving = null; }).then(() => saveState);
+        saving = { edit, promise };
+        return promise;
     }
 
     const env = {
@@ -103,13 +114,17 @@ export async function createEnvironment() {
         stPost,
         attachStore(s) {
             store = s;
-            s.subscribe(() => {
-                dirty = true;
+            if (s.get()._loadedFrom === 'server') setSaveState({ where: 'server', status: 'idle', label: 'Saved', revision: s.get().revision });
+            else if (s.get()._loadedFrom) setSaveState({ where: 'browser', status: 'error', label: 'Saved locally only', detail: 'Loaded from this browser on this device. Retry save.' });
+            s.subscribe(p => {
+                generation++;
+                if (baseProjectId !== p.id) baseProjectId = undefined;
                 setSaveState({ status: 'dirty', label: 'Unsaved' });
                 clearTimeout(timer);
                 timer = setTimeout(saveNow, 1200);
             });
         },
+        generation: () => generation,
         saveNow,
         flush: () => saveNow(),
         saveState: () => saveState,

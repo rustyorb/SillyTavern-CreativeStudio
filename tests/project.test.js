@@ -8,6 +8,28 @@ import {
     mediaUsage, unusedMedia, removeMedia, removeCharacter, isUntouchedBlank,
 } from '../src/core/project.js';
 
+import { createStore } from '../src/core/store.js';
+import { put, pin } from '../src/core/creative.js';
+
+test('legacy and namesake private creative pins survive snapshot and undo separately', () => {
+    const p = createProject();
+    p.characters = [newCharacter('Same'),newCharacter('Same')];
+    delete p.creative;
+    const legacy = migrateProject(JSON.parse(JSON.stringify(p)));
+    assert.deepEqual(legacy.creative.heads,{});
+    assert.deepEqual(legacy.characters,p.characters);
+    const s = createStore(legacy);
+    const d = {version:1,id:'p_voice',revision:1,name:'Same',category:'Voice',text:'Kind'};
+    s.update(x=>({...x,creative:put(x.creative,d),characters:[{...x.characters[0],edition:pin(d)},x.characters[1]]}));
+    const snap=makeSnapshot(s.get());
+    s.undo(); assert.deepEqual(s.get(),legacy);
+    s.redo(); assert.equal(s.get().characters[0].edition,pin(d));
+    const copy=restoreSnapshot(legacy,JSON.parse(JSON.stringify(snap)));
+    assert.equal(copy.characters[1].edition,undefined);
+    assert.equal(copy.creative.snapshots[copy.characters[0].edition].text,'Kind');
+    assert.deepEqual(copy.characters[0].card,p.characters[0].card);
+});
+
 test('parsePath/getPath/setPath', () => {
     assert.deepEqual(parsePath('card.data.alternate_greetings[2]'), ['card', 'data', 'alternate_greetings', 2]);
     const o = { a: { b: [1, 2, 3] } };

@@ -6,8 +6,8 @@ export function characterProgress(character) {
     const steps = [
         { id: 'name', label: 'Name', tab: 'core', done: hasText(d.name) && !/^New (character|scenario)$/i.test(d.name.trim()) },
         { id: 'description', label: 'Description', tab: 'core', done: hasText(d.description) },
-        { id: 'scenario', label: 'Situation', tab: 'core', done: hasText(d.scenario) },
-        { id: 'first_mes', label: 'Opening message', tab: 'greetings', done: hasText(d.first_mes) },
+        { id: 'scenario', label: 'Scenario', tab: 'core', done: hasText(d.scenario) },
+        { id: 'first_mes', label: 'First message', tab: 'greetings', done: hasText(d.first_mes) },
     ];
     const next = steps.find(step => !step.done);
     return { steps, complete: steps.filter(step => step.done).length, total: steps.length, ready: !next, next };
@@ -15,6 +15,7 @@ export function characterProgress(character) {
 
 export const CHARACTER_TABS = [
     { id: 'core', label: 'Write', icon: 'pen-nib' },
+    { id: 'adjust', label: 'Adjust with AI', icon: 'wand-magic-sparkles' },
     { id: 'greetings', label: 'Openings', icon: 'comment' },
     { id: 'examples', label: 'Voice', icon: 'comments' },
     { id: 'images', label: 'Pictures', icon: 'image' },
@@ -27,6 +28,7 @@ export const CHARACTER_TABS = [
 ];
 
 export const TAB_HELP = {
+    adjust: 'Ask about the writing or revise the card and lore together. Nothing changes until you approve it here.',
     core: 'Start with who they are and the situation you want to play. You can write yourself or ask AI beside any field.',
     greetings: 'The opening is the first message your character sends. Write one strong start; alternate openings are optional.',
     examples: 'Show how your character speaks. A few short exchanges help establish their voice.',

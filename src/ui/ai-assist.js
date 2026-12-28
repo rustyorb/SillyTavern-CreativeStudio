@@ -77,6 +77,11 @@ export function useAiAssist({ store, project, label, value, target, current, rew
         <input class="text_pole" placeholder=${empty ? (emptyHint ?? `What should the ${name} say? (optional: the AI works from its context)`) : 'What should the AI do? e.g. "add a fear of deep water", "make the voice drier", "mention the scar"'} value=${instruction}
             onInput=${e => setInstruction(e.currentTarget.value)} onKeyDown=${e => { if (e.key === 'Enter') { e.preventDefault(); primary(); } }} aria-label=${`Direction for the ${name}`} />
         ${contextPanel}
+        ${rw.id.startsWith('character.') && html`<div class="cs-row">
+            ${ai.preview(rw.id,rw.args(instruction,1),'Preview rewrite')}
+            ${!empty && ai.preview(ad.id,ad.args(instruction),'Preview addition')}
+            ${ai.preview(rw.id,rw.args(instruction,3),'Preview 3 takes')}
+        </div>`}
         <div class="cs-row">
             ${empty
                 ? html`<${Button} kind="gild" icon="wand-magic-sparkles" label="Write it" title="Write the field (with your direction, if any)" onClick=${() => rewrite(1)} disabled=${ai.busy} />`

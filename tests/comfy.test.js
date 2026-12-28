@@ -166,6 +166,25 @@ test('painting goes through SillyTavern\'s ComfyUI proxy with a Pony-styled, SFW
     assert.deepEqual([bg.latent.inputs.width, bg.latent.inputs.height], [1216, 832]);
 });
 
+test('a picture style reaches SDXL without conflicting defaults or loss of user exclusions and rating', async () => {
+    const { paint } = await import('../src/st/comfy.js');
+    ctx.extensionSettings.creativeStudio.image.ckpt = 'realistic.safetensors';
+    const styled = await paint({ prompt: 'a lighthouse', artStyle: 'cartoon illustration', negative: 'fog', rating: 'SFW' });
+    assert.match(styled.positive, /cartoon illustration, a lighthouse/);
+    assert.doesNotMatch(styled.negative, /cartoon|illustration/);
+    assert.match(styled.negative, /nsfw.*bad anatomy.*fog/);
+    assert.match(composePrompt({ prompt: 'a lighthouse' }).negative, /cartoon, illustration/);
+});
+
+test('style overrides redraw references without changing identity or adding people to backgrounds', () => {
+    for (const purpose of ['avatar', 'full body', 'background']) {
+        const prompt = pictureInstruction(purpose, 'at dawn', 'watercolor on rough paper');
+        assert.match(prompt, /watercolor on rough paper/);
+        assert.match(prompt, purpose === 'background' ? /no people/ : /same face, hairstyle and outfit/);
+        assert.doesNotMatch(prompt, /Keep [^.]*art style/);
+    }
+});
+
 test('sprites fall back to plain backgrounds when the server lacks the background-removal nodes', async () => {
     const { paintSprites } = await import('../src/st/comfy.js');
     ctx.noRembg = true;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createStore } from '../src/ui/store.js';
+import { createStore } from '../src/core/store.js';
 import { deleteWithUndo } from '../src/ui/deletion.js';
 import { createProject, newCharacter, upsertArtifact, removeArtifact } from '../src/core/project.js';
 

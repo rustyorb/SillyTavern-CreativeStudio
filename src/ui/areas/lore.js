@@ -5,7 +5,7 @@ import {
 } from '../kit.js';
 import { useAiTask, AiStatus, CreationRoute } from '../ai.js';
 import { pushProposals, PendingFor, isHandsFree } from '../proposals.js';
-import { findArtifact, editArtifactField, upsertArtifact, removeArtifact, logHistory } from '../../core/project.js';
+import { findArtifact, editArtifactField, upsertArtifact, removeArtifact, logHistory, newLorebookArtifact } from '../../core/project.js';
 import {
     entriesOf, newEntry, normalizeWorld, lintWorld, simulateActivation, POSITION_LABEL, LOGIC_LABEL, ROLE_LABEL, TRIGGERS,
     WI_SETTINGS_DEFAULTS, characterBookToWorld, worldToCharacterBook, looksLikeRegexKey, parseRegexKey,
@@ -17,7 +17,6 @@ import { stContext, readStWorldInfoSettings } from '../../st/env.js';
 import { entryTitle, entryKeys, loreEntryAsk } from '../../ai/tasks.js';
 import { useAiAssist } from '../ai-assist.js';
 
-export const newLorebookArtifact = name => ({ id: uid('lb'), name, data: { entries: {} }, origin: { kind: 'new' } });
 
 /** Compact reason for the chain view; the full text stays in the tooltip. */
 function shortReason(reason = '') {
@@ -43,7 +42,7 @@ export function LoreArea(props) {
 
 // ============================================================================================ home
 
-function LoreHome({ store, env, project, select }) {
+function LoreHome({ store, env, project, select, working }) {
     const [stPicker, setStPicker] = useState(false);
     const add = (lb, summary, actor = 'user') => {
         store.update(p => upsertArtifact(p, 'lorebooks', lb, { action: 'create', actor, summary }), 'create lorebook');
@@ -66,7 +65,8 @@ function LoreHome({ store, env, project, select }) {
         } catch (e) { env.toast(`Import failed: ${e.message}`, 'error', 7000); }
     };
     return html`<div class="cs-area-head">
-            <h3><${Icon} name="book-atlas" /> World & lore</h3>
+            <h3><${Icon} name="book-atlas" /> World · All project books</h3>
+            ${working && html`<${Button} label=${`Back to ${working.card.data.name}’s World`} onClick=${() => select('characters', working.id, 'lore')} />`}
             <div class="cs-spacer"></div>
             <${Button} icon="plus" label="New lorebook" onClick=${() => add(newLorebookArtifact('New lorebook'), 'New lorebook')} />
             <${Button} icon="file-import" label="Import JSON…" title="SillyTavern world file, character_book, or lorebook_v3" onClick=${importFile} />

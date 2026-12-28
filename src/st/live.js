@@ -7,6 +7,8 @@ import { clone, stableStringify, uid } from '../core/bytes.js';
 import { toSillyTavernShape, V3_ONLY_FIELDS } from '../core/card.js';
 import { jsonDiff } from '../core/diff.js';
 import { spriteFolderFor } from '../core/sprites.js';
+import {openingStorageError} from '../core/opening-illustrations.js';
+import {verifyOpeningImages} from './opening-assets.js';
 
 const UNSET = '__@@UNSET@@__';
 
@@ -68,9 +70,11 @@ export function fidelityReport(sentCard, stored) {
  * Deliberately apply a project card onto an existing ST character via merge-attributes.
  * Keys removed in the project are unset in ST. Returns a backup of the previous ST data.
  */
-export async function applyCardToSt(avatar, card, topLevelExtras = {}) {
+export async function applyCardToSt(avatar, card, topLevelExtras = {}, beforeWrite) {
     const ctx = stContext();
+    await verifyOpeningImages(card);
     const before = await getStCharacter(avatar);
+    beforeWrite?.();
     const shaped = toSillyTavernShape(card, topLevelExtras);
     const payload = { avatar, ...pickV1(shaped), tags: shaped.data.tags ?? [], data: clone(shaped.data) };
     // Unset data keys that exist in ST but not in the project (except ST bookkeeping extension keys).
@@ -84,16 +88,31 @@ export async function applyCardToSt(avatar, card, topLevelExtras = {}) {
             payload.data.extensions[k] = UNSET;
         }
     }
+    unsetManagedFields(beforeExt.creative_studio,payload.data.extensions?.creative_studio);
     delete payload.data.name; // renames go through /rename; keep avatar key stable
     delete payload.name;
-    await stPost('/api/characters/merge-attributes', payload);
-    await ctx.getOneCharacter?.(avatar);
-    const idx = (ctx.characters ?? []).findIndex(c => c.avatar === avatar);
-    if (idx >= 0) await ctx.eventSource?.emit?.(ctx.eventTypes.CHARACTER_EDITED, { detail: { id: String(idx), character: ctx.characters[idx] } });
-    const after = await getStCharacter(avatar);
-    return { backup: { kind: 'character', avatar, data: before, time: new Date().toISOString(), id: uid('bk') }, fidelity: fidelityReport(card, after), renamed: card.data.name !== before?.data?.name };
+    const backup={kind:'character',avatar,data:before,time:new Date().toISOString(),id:uid('bk')},renamed=card.data.name!==before?.data?.name;
+    try{
+        await stPost('/api/characters/merge-attributes', payload);
+        await ctx.getOneCharacter?.(avatar);
+        const idx = (ctx.characters ?? []).findIndex(c => c.avatar === avatar);
+        if (idx >= 0) await ctx.eventSource?.emit?.(ctx.eventTypes.CHARACTER_EDITED, { detail: { id: String(idx), character: ctx.characters[idx] } });
+        const after = await getStCharacter(avatar);
+        return {backup,fidelity:fidelityReport(card,after),renamed,openingError:openingStorageError(card,after,before)};
+    }catch{
+        return {backup,fidelity:[],renamed,error:'The SillyTavern write was attempted but could not be verified. The previous card backup was retained; inspect the stored character before retrying.'};
+    }
 }
 
+// Native merge-attributes recursively merges objects, so omission does not delete nested metadata.
+function unsetManagedFields(before,next){
+    const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
+    if(!object(before)||!object(next))return;
+    for(const key of Object.keys(before)){
+        if(!Object.hasOwn(next,key))Object.defineProperty(next,key,{value:UNSET,enumerable:true,writable:true,configurable:true});
+        else unsetManagedFields(before[key],next[key]);
+    }
+}
 function pickV1(shaped) {
     const out = {};
     for (const k of ['description', 'personality', 'scenario', 'first_mes', 'mes_example']) out[k] = shaped[k] ?? '';
@@ -142,11 +161,13 @@ export async function getStWorld(name) {
 }
 
 /** Save a lorebook to ST (creates or overwrites). Returns a backup of the previous content (or null if new). */
-export async function saveStWorld(name, data) {
+export async function saveStWorld(name, data, expected) {
     const ctx = stContext();
     const names = await listStWorlds();
     const existed = names.includes(name);
+    if (expected !== undefined && expected !== existed) throw Error('World Info target changed. Review again.');
     const before = existed ? await getStWorld(name) : null;
+    if (existed && !before?.entries) throw Error('Cannot back up the existing World Info.');
     if (ctx.saveWorldInfo) {
         await ctx.saveWorldInfo(name, clone(data), true);
     } else {
@@ -170,8 +191,8 @@ export async function restoreWorldBackup(backup) {
 export function listStPresets(apiId) {
     const ctx = stContext();
     const pm = ctx.getPresetManager?.(apiId);
-    if (!pm) return [];
-    const all = pm.getAllPresets?.() ?? [];
+    const all = pm?.getAllPresets?.();
+    if (!Array.isArray(all)) throw Error('Preset list unavailable');
     return all.map(p => (typeof p === 'string' ? p : p?.name)).filter(Boolean);
 }
 
@@ -189,12 +210,11 @@ export function getSelectedPresetName(apiId) {
 }
 
 /** Save a preset file through ST's endpoint; returns backup of any existing preset with that name. */
-export async function saveStPreset(apiId, name, preset) {
+export async function saveStPreset(apiId, name, preset, expected) {
     const existing = listStPresets(apiId).includes(name);
-    let before = null;
-    if (existing) {
-        try { before = getStPreset(apiId, name); } catch { before = null; }
-    }
+    if (expected !== undefined && expected !== existing) throw Error('Preset target changed. Review again.');
+    const before = existing ? getStPreset(apiId, name) : null;
+    if (existing && (!before || typeof before !== 'object')) throw Error('Cannot back up the existing preset.');
     await stPost('/api/presets/save', { apiId, name, preset });
     return { backup: { kind: 'preset', apiId, name, data: before, existed: existing, time: new Date().toISOString(), id: uid('bk') }, note: 'Reload SillyTavern or re-select the preset to see changes in its panels.' };
 }
@@ -237,7 +257,8 @@ export async function listStQrSets() {
     const api = qrApi();
     if (api?.listSets) return api.listSets();
     const settings = await stPost('/api/settings/get', {});
-    return (settings.quickReplyPresets ?? []).map(s => s.name);
+    if (!Array.isArray(settings.quickReplyPresets)) throw Error('Quick Reply list unavailable');
+    return settings.quickReplyPresets.map(s => s.name);
 }
 
 export async function getStQrSet(name) {

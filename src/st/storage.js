@@ -4,7 +4,8 @@
 // Fallback: an in-browser key/value cache (localforage/IndexedDB) when the server write fails.
 
 import { bytesToBase64, utf8Encode, clone } from '../core/bytes.js';
-import { migrateProject, makeSnapshot } from '../core/project.js';
+import { creativeQueue } from './creative-account.js';
+import { migrateProject, makeSnapshot, linkedStAvatar } from '../core/project.js';
 
 const INDEX = 'cstudio-index.json';
 const projectFile = id => `cstudio-p-${safe(id)}.json`;
@@ -25,14 +26,17 @@ function safe(s) {
 export function createStorage(transport) {
     const cache = transport.cache ?? null;
     let indexMemo = null;
+    let projectSaves = Promise.resolve();
 
-    async function readJson(name) {
+    async function readJson(name, strict = false) {
         const res = await transport.fetch(`user/files/${name}`);
         if (!res.ok) {
             if (res.status === 404) return null;
             throw new Error(`Failed to read ${name}: HTTP ${res.status}`);
         }
-        return res.json();
+        const doc = await res.json();
+        if (strict && doc === null) throw Error('Unreadable account library');
+        return doc;
     }
 
     async function writeJson(name, value) {
@@ -42,20 +46,21 @@ export function createStorage(transport) {
 
     async function readIndex(fresh = false) {
         if (indexMemo && !fresh) return indexMemo;
-        const idx = (await readJson(INDEX).catch(() => null)) ?? { projects: [], lastOpen: '' };
-        if (!Array.isArray(idx.projects)) idx.projects = [];
+        const idx = (await readJson(INDEX)) ?? { projects: [], lastOpen: '' };
+        if (!Array.isArray(idx.projects)) throw new Error('Unreadable project index');
         indexMemo = idx;
         return idx;
     }
 
     async function writeIndex(idx) {
-        indexMemo = idx;
         await writeJson(INDEX, idx);
+        indexMemo = idx;
     }
 
     return {
         /** The studio's copy of its own settings (see studio-settings.js). */
         readSettingsBackup: () => readJson('cstudio-settings.json'),
+        creative: creativeQueue(readJson, writeJson),
         writeSettingsBackup: value => writeJson('cstudio-settings.json', value),
         async listProjects() {
             const idx = await readIndex(true);
@@ -82,8 +87,17 @@ export function createStorage(transport) {
                 source = 'browser cache (newer than server copy)';
             }
             const p = migrateProject(doc);
+            if (p.id !== id) throw new Error('Loaded project identity does not match');
             p._loadedFrom = source;
             return p;
+        },
+
+        async canRecover(id, revision) {
+            try {
+                if (!revision || !(await this.listProjects()).some(row => row.id === id)) return false;
+                const copy = await this.loadProject(id);
+                return copy.id === id && copy.revision === revision;
+            } catch { return false; }
         },
 
         async loadLastProject() {
@@ -97,36 +111,51 @@ export function createStorage(transport) {
          * @param {{ baseRevision?: string }} [opts] revision the caller last loaded/saved; a different server revision means another tab saved in between
          * @returns {Promise<{where: 'server'|'browser', error?: string, revision?: string, conflict?: {snapshotId: string}}>}
          */
-        async saveProject(project, { baseRevision } = {}) {
-            const doc = clone(project);
-            delete doc._loadedFrom;
-            doc.revision = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-            if (cache) await cache.setItem(`project:${doc.id}`, doc).catch(() => {});
-            let conflict;
-            if (baseRevision !== undefined) {
-                const server = await readJson(projectFile(doc.id)).catch(() => null);
-                if (server && server.revision && server.revision !== baseRevision) {
-                    // Someone else (another tab/device) saved since we loaded: keep their version as a snapshot, then save ours.
-                    const snap = makeSnapshot(migrateProject(server), 'Concurrent edit from another tab (kept before overwrite)', 'conflict');
-                    await writeJson(snapshotFile(doc.id, snap.id), snap).catch(() => {});
-                    const idx = await readIndex(true);
-                    await writeIndex({ ...idx, projects: idx.projects.map(p => (p.id === doc.id ? { ...p, snapshots: [...(p.snapshots ?? []), { id: snap.id, time: snap.time, label: snap.label, kind: 'conflict', hash: snap.hash }].slice(-200) } : p)) });
-                    conflict = { snapshotId: snap.id };
-                }
-            }
+        async saveProject(project, { baseRevision, activate = true, rejectConflict = false } = {}) {
+            // Background chat jobs and visible Studio autosave share this storage instance/index.
+            const previous = projectSaves;
+            let release;
+            projectSaves = new Promise(resolve => { release = resolve; });
+            await previous;
             try {
-                await writeJson(projectFile(doc.id), doc);
-                const idx = await readIndex(true);
-                const prev = idx.projects.find(p => p.id === doc.id) ?? {};
-                // stAvatars: which SillyTavern characters live in this project ("Open in Creative Studio" returns to it).
-                const stAvatars = doc.characters.map(c => (c.origin?.kind === 'st' ? c.origin.avatar : c.stAvatar)).filter(Boolean);
-                const entry = { ...prev, id: doc.id, name: doc.name, modified: doc.modified, characters: doc.characters.length, stAvatars };
-                const others = idx.projects.filter(p => p.id !== doc.id);
-                await writeIndex({ ...idx, projects: [...others, entry], lastOpen: doc.id });
-                return { where: 'server', revision: doc.revision, conflict };
-            } catch (e) {
-                return { where: 'browser', error: e.message };
-            }
+                const doc = clone(project);
+                delete doc._loadedFrom;
+                doc.revision = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+                let conflict;
+                if (baseRevision !== undefined) {
+                    const server = await readJson(projectFile(doc.id)).catch(error => {
+                        if (rejectConflict) throw new Error(`Could not verify the background project revision: ${error.message}`);
+                        return null;
+                    });
+                    if (rejectConflict && ((!server && baseRevision !== null) || (server && (server.revision ?? null) !== baseRevision))) {
+                        throw new Error('The background project changed or was deleted in another tab. Reopen it before trying again.');
+                    }
+                    if (server && server.revision && server.revision !== baseRevision) {
+                        if (rejectConflict) throw new Error('The background project changed in another tab. Reopen it before trying again.');
+                        // Someone else (another tab/device) saved since we loaded: keep their version as a snapshot, then save ours.
+                        const snap = makeSnapshot(migrateProject(server), 'Concurrent edit from another tab (kept before overwrite)', 'conflict');
+                        await writeJson(snapshotFile(doc.id, snap.id), snap);
+                        const idx = await readIndex(true);
+                        await writeIndex({ ...idx, projects: idx.projects.map(p => (p.id === doc.id ? { ...p, snapshots: [...(p.snapshots ?? []), { id: snap.id, time: snap.time, label: snap.label, kind: 'conflict', hash: snap.hash }].slice(-200) } : p)) });
+                        conflict = { snapshotId: snap.id };
+                    }
+                }
+                const cached = cache && await cache.setItem(`project:${doc.id}`, doc).then(() => true, () => false);
+                try {
+                    await writeJson(projectFile(doc.id), doc);
+                    const idx = await readIndex(true);
+                    const prev = idx.projects.find(p => p.id === doc.id) ?? {};
+                    // stAvatars: which SillyTavern characters live in this project ("Open in Creative Studio" returns to it).
+                    const stAvatars = doc.characters.map(linkedStAvatar).filter(Boolean);
+                    const entry = { ...prev, id: doc.id, name: doc.name, modified: doc.modified, characters: doc.characters.length, stAvatars };
+                    const others = idx.projects.filter(p => p.id !== doc.id);
+                    await writeIndex({ ...idx, projects: [...others, entry], lastOpen: activate ? doc.id : idx.lastOpen });
+                    return { where: 'server', revision: doc.revision, conflict };
+                } catch (e) {
+                    if (!cached) throw e;
+                    return { where: 'browser', revision: doc.revision, error: e.message };
+                }
+            } finally { release(); }
         },
 
         async deleteProject(id) {
@@ -141,12 +170,14 @@ export function createStorage(transport) {
 
         async saveSnapshot(project, label, kind = 'manual') {
             const snap = makeSnapshot(project, label, kind);
-            await writeJson(snapshotFile(project.id, snap.id), snap);
             const idx = await readIndex(true);
+            if (!idx.projects.some(p => p.id === project.id)) throw new Error('Save and register the project before taking a snapshot.');
+            await writeJson(snapshotFile(project.id, snap.id), snap);
             const projects = idx.projects.map(p => (p.id === project.id
                 ? { ...p, snapshots: [...(p.snapshots ?? []), { id: snap.id, time: snap.time, label, kind, hash: snap.hash }].slice(-200) }
                 : p));
             await writeIndex({ ...idx, projects });
+            if (!(await this.listSnapshots(project.id)).some(row => row.id === snap.id)) throw new Error('Snapshot not registered in the project list.');
             return snap;
         },
 

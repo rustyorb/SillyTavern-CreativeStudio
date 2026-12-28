@@ -1,6 +1,6 @@
 // Playtest workspace: representative openings and short conversations, run in a studio sandbox (project artifacts,
 // your chosen connection profile) or captured from the live SillyTavern chat, with the configuration recorded for each run.
-import { html, useState, useMemo, useRef, Button, Icon, Badge, TextInput, TextArea, Section, Empty, Modal, Toggle, Select, NumberInput, cx, roughTokens } from '../kit.js';
+import { html, useState, useMemo, useRef, useEffect, Button, Icon, Badge, TextInput, TextArea, Section, Empty, Modal, Toggle, Select, NumberInput, cx, roughTokens } from '../kit.js';
 import { AiStatus, useAiTask } from '../ai.js';
 import { findArtifact, upsertArtifact, removeArtifact, logHistory } from '../../core/project.js';
 import { buildSandboxTurn, processReply, newPlaytestRecord, newScenario } from '../../core/playtest.js';
@@ -10,8 +10,8 @@ import { activeConfiguration, dryRunPrompt } from '../../st/live.js';
 import { readStWorldInfoSettings } from '../../st/env.js';
 import { clone, uid } from '../../core/bytes.js';
 
-export function PlaytestArea({ store, env, project, select, selection, setArea }) {
-    const [characterId, setCharacterId] = useState(project.characters.find(c => c.id === selection?.id)?.id ?? project.characters[0]?.id ?? '');
+export function PlaytestArea({ store, env, project, select, working, setArea }) {
+    const characterId = working?.id ?? '';
     const [presetId, setPresetId] = useState(project.presets.find(p => p.kind === 'cc')?.id ?? '');
     const [profileId, setProfileId] = useState(project.settings?.roleplayProfileId ?? '');
     const [scenarioId, setScenarioId] = useState(project.playtestScenarios?.[0]?.id ?? '');
@@ -26,7 +26,13 @@ export function PlaytestArea({ store, env, project, select, selection, setArea }
     const [compare, setCompare] = useState([]);
     const abort = useRef(null);
     const userAi = useAiTask(store);
-    const ch = characterId ? findArtifact(project, 'characters', characterId) : null;
+    const ch = working;
+    const owner = useRef(null);
+    useEffect(() => {
+        owner.current = characterId;
+        setRun(null); setBusy(false); setStatus(''); setErr(''); setInspect(null); setGreeting(0);
+        return () => { owner.current = null; abort.current?.abort(); abort.current = null; userAi.cancel(); };
+    }, [characterId]);
     const scenarios = project.playtestScenarios ?? [];
     const scenario = scenarios.find(s => s.id === scenarioId) ?? null;
     let ctx = null;
@@ -41,6 +47,7 @@ export function PlaytestArea({ store, env, project, select, selection, setArea }
     const start = async () => {
         if (!ch) return;
         const wi = await readStWorldInfoSettings();
+        if (owner.current !== characterId) return;
         const base = { ...cfgBase(), wiSettings: wi ?? undefined };
         const g = processReply(project, base, greetings[greeting] ?? '').stored;
         const probe = buildSandboxTurn(project, { ...base, chat: [{ role: 'assistant', text: g }] });
@@ -65,6 +72,7 @@ export function PlaytestArea({ store, env, project, select, selection, setArea }
             const t = buildSandboxTurn(project, { ...run.base, chat: transcript.map(m => ({ role: m.role, text: m.text })) });
             setStatus(`Sending ${t.messages.length} messages (≈${t.messages.reduce((s, m) => s + roughTokens(m.content), 0)} tokens) via ${route.label}…`);
             const r = await runChat(stContext(), { messages: t.messages, profileId, maxTokens, signal: ac.signal });
+            if (abort.current !== ac) return false;
             const pr = processReply(project, run.base, r.text);
             const next = { ...run, transcript: [...transcript, { role: 'assistant', text: pr.stored, display: pr.display, raw: r.text, activatedLore: t.config.activatedLore, promptMessages: t.messages, durationMs: r.meta.durationMs }] };
             runRef.current = next;
@@ -72,10 +80,11 @@ export function PlaytestArea({ store, env, project, select, selection, setArea }
             setStatus(`Reply in ${(r.meta.durationMs / 1000).toFixed(1)}s`);
             return true;
         } catch (e) {
+            if (abort.current !== ac) return false;
             setErr(e instanceof AiError ? e.message : String(e?.message ?? e));
             setStatus('');
             return false;
-        } finally { setBusy(false); abort.current = null; }
+        } finally { if (abort.current === ac) { setBusy(false); abort.current = null; } }
     };
 
     const autoUser = async () => {
@@ -126,7 +135,7 @@ export function PlaytestArea({ store, env, project, select, selection, setArea }
                 <div class="cs-stack">
                     <${Section} title="Choose your character & model">
                         <div class="cs-grid">
-                            <${Select} label="Character" value=${characterId} options=${project.characters.map(c => ({ value: c.id, label: c.card.data.name }))} onChange=${v => { setCharacterId(v); setRun(null); }} />
+                            <${Select} label="Character" value=${characterId} options=${[{ value: '', label: 'Choose a character' }, ...project.characters.map(c => ({ value: c.id, label: c.card.data.name }))]} onChange=${id => id && setArea('playtest', { type: 'characters', id })} />
                             <${Select} label="Connection profile" value=${profileId} options=${[{ value: '', label: 'Main connection' }, ...profiles.map(p => ({ value: p.id, label: p.name }))]} onChange=${v => { setProfileId(v); store.update(p => ({ ...p, settings: { ...p.settings, roleplayProfileId: v } }), 'roleplay profile'); }} />
                         </div>
                         <${Section} title="Conversation options" open=${false}><div class="cs-grid">
@@ -138,7 +147,7 @@ export function PlaytestArea({ store, env, project, select, selection, setArea }
                         <div class="cs-small ${route.ok ? 'cs-muted' : 'cs-err-text'}">${route.label}. The sandbox builds the prompt from project artifacts (card, linked lore activation, preset prompts, prompt-stage regex); it does not touch SillyTavern chats.</div>
                         <div class="cs-row"><${Button} kind="primary" icon="play" label=${run ? 'Start over' : 'Start conversation'} onClick=${start} disabled=${!ch || busy} /></div>
                     </${Section}>
-                    <${ScenarioEditor} store=${store} ch=${ch} scenarios=${scenarios} setScenarios=${setScenarios} scenarioId=${scenarioId} setScenarioId=${setScenarioId} characterId=${characterId} />
+                    ${ch && html`<${ScenarioEditor} key=${characterId} store=${store} ch=${ch} scenarios=${scenarios} setScenarios=${setScenarios} scenarioId=${scenarioId} setScenarioId=${setScenarioId} characterId=${characterId} />`}
                 </div>
                 <div class="cs-stack">
                     ${run ? html`<${Section} title=${`Conversation · ${run.transcript.length} messages`} right=${html`<${Button} small icon="floppy-disk" label="Save run" onClick=${save} disabled=${busy} />`}>
@@ -188,7 +197,7 @@ function ScenarioEditor({ store, ch, scenarios, setScenarios, scenarioId, setSce
     const set = patch => setScenarios(scenarios.map(s => (s.id === scenarioId ? { ...s, ...patch } : s)));
     const ai = useAiTask(store);
     const invent = async () => {
-        const r = await ai.run('playtest.scenarios', { card: ch.card, count: 3 });
+        const r = await ai.run('playtest.scenarios', { characterId:ch.id, card: ch.card, count: 3 });
         if (!r) return;
         const made = r.value.scenarios.map(x => ({ ...newScenario(x.name, characterId), userTurns: (x.userTurns ?? []).filter(t => String(t).trim()), notes: x.lookFor ?? '', model: r.generation.label }));
         setScenarios([...(store.get().playtestScenarios ?? []), ...made]);

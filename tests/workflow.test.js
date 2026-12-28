@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { characterProgress, GENERATION_PRESETS } from '../src/core/workflow.js';
 import { newCharacter, createProject, upsertArtifact, migrateProject } from '../src/core/project.js';
-import { createStore } from '../src/ui/store.js';
+import { createStore } from '../src/core/store.js';
 import { STEPS, DEFAULT_STEPS, newRun } from '../src/ai/pipeline.js';
 
 test('workflow guides a blank character to name, writing, then its opening', () => {
@@ -51,4 +51,16 @@ test('generation draft and scope survive serialization and undo without altering
     store.undo();
     assert.equal(store.get().generationDraft, undefined);
     assert.deepEqual(store.get().characters, project.characters);
+});
+
+test('character basics target named inputs and working identity is not a content edit', async () => {
+    const { workingCharacter } = await import('../src/core/pictures.js');
+    const a = newCharacter('Kit'), b = newCharacter('Mira');
+    assert.deepEqual(characterProgress(b).steps.map(s => [s.id, s.label]), [
+        ['name', 'Name'], ['description', 'Description'], ['scenario', 'Scenario'], ['first_mes', 'First message']]);
+    const store = createStore({ ...createProject(), characters: [a, b] }, { sticky: ['workspace'] });
+    assert.equal(workingCharacter(store.get()), null);
+    store.update(p => ({ ...p, workspace: { characterId: b.id } }), 'working', { history: false });
+    assert.equal(workingCharacter(store.get()), b); assert.ok(!store.canUndo());
+    store.reset(createProject()); assert.equal(workingCharacter(store.get()), null);
 });

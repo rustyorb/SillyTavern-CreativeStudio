@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pictureDraft, workingCharacter } from '../src/core/pictures.js';
 import { createProject, newCharacter, removeCharacter, editArtifactField } from '../src/core/project.js';
-import { createStore } from '../src/ui/store.js';
-import { saveCharacterPicture } from '../src/ui/media.js';
+import { createStore } from '../src/core/store.js';
+import { saveCharacterPicture } from '../src/st/media.js';
 import * as pictures from '../src/core/pictures.js';
 
 function fixture() {
@@ -66,6 +66,8 @@ test('pictures follow the working character, never the first of several or a rep
     const { project, a, b } = fixture();
     assert.equal(workingCharacter(project).id, a.id);
     project.workspace.characterId = b.id;
+    assert.equal(workingCharacter(project, a.id), a);
+    assert.equal(workingCharacter(project, 'deleted'), null);
     assert.equal(workingCharacter(project).id, b.id);
     project.characters = [a];
     assert.equal(workingCharacter(project), null);
@@ -79,9 +81,11 @@ test('picture drafts stay separate, survive reopening, and preserve an intention
     const { store, a, b } = fixture();
     a.imagePrompts = [{ purpose: 'avatar', prompt: 'Original portrait' }];
     assert.equal(pictureDraft(a).prompt, 'Original portrait');
-    store.update(p => editArtifactField(p, 'characters', a.id, 'pictureDraft', { purpose: 'background', prompt: 'A moonlit library' }), 'draft');
+    store.update(p => editArtifactField(p, 'characters', a.id, 'pictureDraft', { purpose: 'background', prompt: 'A moonlit library', artStyle: 'stained glass' }), 'draft');
     const reopened = JSON.parse(JSON.stringify(store.get()));
     assert.equal(pictureDraft(reopened.characters[0]).prompt, 'A moonlit library');
+    assert.equal(pictureDraft(reopened.characters[0]).artStyle, 'stained glass');
+    assert.equal(pictureDraft(b).artStyle, '');
     assert.equal(pictureDraft(b).prompt, '');
     reopened.characters[0].pictureDraft.prompt = '';
     assert.equal(pictureDraft(reopened.characters[0]).prompt, '');

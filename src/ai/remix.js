@@ -1,5 +1,5 @@
 import { emptyCardV3, tidyExamples } from '../core/card.js';
-import { newCharacter, upsertArtifact } from '../core/project.js';
+import { assigned, newCharacter, upsertArtifact } from '../core/project.js';
 import { REMIX_FIELDS, REQUIRED_REMIX_FIELDS, LIST_FIELDS, normalizeMinimums, resolveLocks, minimumReport, ageConflict, lockedFactsText, wordCount } from '../core/remix.js';
 import { tidyTags } from './tasks.js';
 
@@ -9,13 +9,13 @@ const cleanFields = (raw = {}) => Object.fromEntries(Object.keys(REMIX_FIELDS).f
 ]));
 
 /** One complete card, followed by at most one expansion per deficient field. No source writes or image jobs. */
-export async function generateRemix({ sources, options = {}, runTask, signal, onStatus = () => {} }) {
+export async function generateRemix({ sources, assignment, role, options = {}, runTask, signal, onStatus = () => {} }) {
     if (sources?.length !== 2 || !sources.every(c => c?.id && c.card?.data) || sources[0].id === sources[1].id) throw new Error('Choose two different characters from the library.');
     const originals = structuredClone(sources);
     const minimums = normalizeMinimums(options.minimums);
     const locks = resolveLocks(options);
     const direction = String(options.direction ?? '').trim();
-    const args = { sources: originals, minimums, locks, direction };
+    const args = { assignment, choices:{}, sources: originals, minimums, locks, direction };
     const generations = [];
     const warnings = [];
     cancelled(signal);
@@ -71,7 +71,8 @@ export async function generateRemix({ sources, options = {}, runTask, signal, on
         origin: { kind: 'remix' }, portraitAutoLoadBlocked: true,
         remix: { sources: originals.map(c => ({ id: c.id, name: c.card.data.name })), locks, minimums, direction, warnings, generations },
     });
-    return { character, report, warnings };
+    if (role === 'scenario') character.kind = role;
+    return { character:assignment ? assigned(character,assignment) : character, report, warnings };
 }
 
 export function saveRemix(store, result, projectId) {

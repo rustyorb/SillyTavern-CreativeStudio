@@ -1,18 +1,22 @@
 // Character & scenario workshop: ideation, V3 editing with AI proposals, compatibility, import/export, live ST.
 import {
-    html, useState, useMemo, useEffect, Button, Icon, Badge, Tabs, TextInput, TextArea, StringList, TagsInput, Field,
+    html, useState, useMemo, useEffect, useRef, Button, Flyout, Icon, Badge, Tabs, TextInput, TextArea, StringList, TagsInput, Field,
     Section, Empty, Diagnostics, Modal, Toggle, NumberInput, Select, downloadBlob, pickFile, fileBytes, cx,
 } from '../kit.js';
 import { useAiTask, AiStatus, CreationRoute } from '../ai.js';
+import { visionDestination } from '../../ai/gateway.js';
+import { stContext } from '../../st/env.js';
 import { pushProposals, PendingFor, isHandsFree } from '../proposals.js';
 import { startGeneration, developCharacter, isRunning, missingSteps } from '../generator.js';
-import { openPullPicker } from '../st-pull.js';
+import { openPullPicker, StCharacterPicker } from '../st-pull.js';
+import { createLinkedStCharacter } from '../../st/st-pull.js';
 import { useAiAssist } from '../ai-assist.js';
 import { characterContext } from '../field-context.js';
-import { newRun } from '../../ai/pipeline.js';
+import { useWriter, CharacterWriter } from '../authoring.js';
+import { critiqueArgs, newRun } from '../../ai/pipeline.js';
 import {
-    findArtifact, editArtifactField, upsertArtifact, newCharacter, logHistory, acceptProposal, rejectProposal, cardForSt,
-    removeCharacter, isUntouchedBlank,
+    findArtifact, editArtifactField, upsertArtifact, newCharacter, assigned, logHistory, acceptProposal, rejectProposal, cardForSt,
+    pendingAdjustment, removeCharacter, isUntouchedBlank, linkedStAvatar, assertStTarget, setStAvatar,
 } from '../../core/project.js';
 import { validateCardV3, splitExamples, joinExamples, fieldStats, emptyCardV3, tidyExamples } from '../../core/card.js';
 import { cardFeatureUsage, STATUS_LABEL } from '../../core/compat.js';
@@ -20,59 +24,130 @@ import { exportCard, EXPORT_KINDS, withSpriteAssets } from '../../core/cardio.js
 import { CARD_FIELDS, FIELD_LABELS, tidyTags } from '../../ai/tasks.js';
 import { characterBookToWorld, worldToCharacterBook, normalizeWorld } from '../../core/lorebook.js';
 import { clone, uid } from '../../core/bytes.js';
-import { importIntoSt, applyCardToSt, getStCharacter } from '../../st/live.js';
+import { applyCardToSt, getStCharacter, fidelityReport } from '../../st/live.js';
 import { jsonDiff } from '../../core/diff.js';
-import { saveMedia, mediaBytes, toPngBytes } from '../media.js';
+import { saveMedia, mediaBytes, toPngBytes } from '../../st/media.js';
+import { prepareNanoReference } from '../../st/nanogpt.js';
 import { selectCharacterAvatar } from '../../core/pictures.js';
 import { recordBackup } from '../inspector.js';
 import { openCardImport } from '../importer.js';
 import { MediaView } from './media.js';
 import { CharacterPictures } from '../character-pictures.js';
+import { AdjustmentChat } from '../character-adjustment.js';
 import { CHARACTER_TABS, TAB_HELP, characterProgress } from '../../core/workflow.js';
 import { CharacterLibrary } from '../character-library.js';
+import { inventory } from '../../core/creative-review.js';
 import { RemixLauncher, RemixReport } from '../character-remix.js';
 import { navigateStudio } from '../guide.js';
+import { OpeningIllustrationControls } from '../opening-illustrations.js';
+import {collectOpeningExport,verifyOpeningImages} from '../../st/opening-assets.js';
+import {openingStorageError,reorderOpeningAlternates} from '../../core/opening-illustrations.js';
+import {isOpeningAssetPath} from '../../core/opening-assets.js';
 
 export function CharactersArea(props) {
     const { project, selection } = props;
     // A picture that is no longer in this project (removed, or another project opened) leaves the Characters page.
     if (selection?.type === 'media' && findArtifact(project, 'media', selection.id)) return html`<${MediaView} ...${props} key=${selection.id} />`;
     const ch = selection?.type === 'characters' ? findArtifact(project, 'characters', selection.id) : null;
-    if (ch) return html`<${CharacterEditor} ...${props} ch=${ch} key=${ch.id} />`;
+    if (ch) return html`<${CharacterEditor} ...${props} ch=${ch} key=${`${project.id}:${ch.id}`} />`;
     return html`<${CharacterHome} ...${props} />`;
 }
 
 // ============================================================================================ home
 
-function CharacterHome({ store, env, project, select }) {
+function CharacterHome({ store, env, project, select, fromComposition }) {
     const [query, setQuery] = useState('');
+    const ai = useAiTask(store);
+    const writer = useWriter(store,project);
+    const portrait = useRef(0);
+    const [stage, setStage] = useState('');
+    const cancel = () => {
+        portrait.current++;
+        setStage('');
+        ai.cancel();
+    };
+    useEffect(() => {
+        const unsubscribe = store.subscribe(p => {
+            if (p.id !== project.id) cancel();
+        });
+        return () => { unsubscribe(); cancel(); };
+    }, [store, project.id]);
     const add = (art, summary) => {
         store.update(p => upsertArtifact(p, 'characters', art, { action: 'create', actor: art.origin?.kind === 'import' ? 'import' : 'user', summary }), 'create character');
         select('characters', art.id);
+    };
+    const fromPicture = async () => {
+        const projectId = project.id;
+        const destination = () => visionDestination(stContext(), store.get().settings?.creationProfileId);
+        const selected = destination();
+        const previous = portrait.current;
+        const f = await pickFile('image/*');
+        if (!f || previous !== portrait.current || store.get().id !== projectId) return;
+        const request = ++portrait.current;
+        const current = () => portrait.current === request && store.get().id === projectId;
+        setStage('Preparing picture…');
+        try {
+            const bytes = await fileBytes(f);
+            if (!current()) return;
+            const picture = await prepareNanoReference(bytes, 1024);
+            if (!current()) return;
+            if (destination() !== selected) {
+                env.toast('Creation model changed. Check the connection and choose the picture again.', 'error');
+                return;
+            }
+            setStage('');
+            const r = await ai.run('character.from-image', { assignment:writer.assignment, images: [picture.dataUrl] });
+            if (!r || !current()) return;
+            const { name, description } = r.value ?? {};
+            if (![name, description].every(v => typeof v === 'string' && v.trim())) {
+                env.toast('The model must return a nonblank name and description. Try again.', 'error');
+                return;
+            }
+            setStage('Saving picture…');
+            const { media, apply } = await saveMedia(env, store.get(), bytes, { name: `${name} avatar`, role: 'avatar' });
+            if (!current()) return;
+            const card = emptyCardV3(name);
+            card.data.description = description;
+            const art = assigned(newCharacter(name,card,{kind:r.role ?? 'character'}),r.assignment);
+            store.update(p => {
+                if (!current()) return p;
+                const next = upsertArtifact(apply(p), 'characters', art, { action: 'create', actor: 'ai', summary: `${name} from a picture` });
+                return selectCharacterAvatar(next, projectId, art.id, media.id);
+            }, 'create character from picture', { merge: false });
+            if (current()) select('characters', art.id);
+        } catch (e) {
+            if (current()) env.toast(`Could not create the character from this picture: ${e.message}`, 'error');
+        } finally {
+            if (current()) setStage('');
+        }
     };
     const chars = project.characters;
     return html`<div class="cs-area-head">
             <h3><${Icon} name="user-pen" /> Characters & scenarios</h3>
             <div class="cs-spacer"></div>
             <${Button} icon="user-plus" label="New character" onClick=${() => add(newCharacter('New character'), 'New character')} />
+            <${Button} icon="book" label="From composition…" onClick=${()=>fromComposition()} />
+            <${Button} kind="ai" icon="image" label="From picture…" title="Pick a portrait: AI writes the name and description from it, and the picture becomes the avatar and appearance reference" onClick=${fromPicture} disabled=${ai.busy} />
             <${RemixLauncher} key=${project.id} store=${store} env=${env} project=${project} select=${select} />
             <${Button} icon="masks-theater" label="New scenario" title="Scenario / narrator card" onClick=${() => add(newCharacter('New scenario', null, { kind: 'scenario' }), 'New scenario')} />
             <${Button} icon="file-import" label="Import card…" title="A character card: PNG, CHARX or JSON. You can also drop a card anywhere on the studio." onClick=${() => openCardImport()} />
             <${Button} icon="user-plus" label="From SillyTavern…" title="Bring in one of your SillyTavern characters with its lorebook and sprites" onClick=${openPullPicker} />
         </div>
         <div class="cs-area-body">
+            <${AiStatus} ai=${{ ...ai, cancel, busy: ai.busy || !!stage, status: stage || ai.status, error: stage ? null : ai.error }} />
+            ${writer.picker}
             <p class="cs-page-intro">Choose a character to keep writing. Start with the basics; add world details, pictures and extra tools when you need them.</p>
             ${chars.length > 0 && html`<input class="text_pole cs-library-search" aria-label="Find a character" placeholder="Find a character…" value=${query} onInput=${e => setQuery(e.currentTarget.value)} />`}
             <${CharacterLibrary} project=${project} characters=${chars.filter(c => c.card.data.name.toLowerCase().includes(query.toLowerCase()))} select=${select} />
             ${chars.length > 0 && !chars.some(c => c.card.data.name.toLowerCase().includes(query.toLowerCase())) && html`<p class="cs-muted">No matching characters.</p>`}
             ${!chars.length && html`<${Empty} icon="user-pen" title="Bring your first character in">Use Import card for a file, From SillyTavern for an existing character, or New character to write your own.</${Empty}>`}
-            <${Ideation} store=${store} env=${env} project=${project} select=${select} />
+            <${Ideation} writer=${writer} store=${store} env=${env} project=${project} select=${select} />
         </div>`;
 }
 
 // -------------------------------------------------------------------------------------- ideation
 
-function Ideation({ store, env, project, select }) {
+function Ideation({ writer, store, env, project, select }) {
     const [premise, setPremise] = useState(project.premise ?? '');
     const [constraints, setConstraints] = useState('');
     const [count, setCount] = useState(4);
@@ -80,7 +155,7 @@ function Ideation({ store, env, project, select }) {
     const pending = project.proposals.filter(p => p.task === 'character.ideate' && p.status === 'pending');
     const run = async () => {
         store.update(p => (p.premise === premise ? p : { ...p, premise }), 'edit premise');
-        const r = await ai.run('character.ideate', { premise, constraints, count });
+        const r = await ai.run('character.ideate', { assignment:writer.assignment, premise, constraints, count });
         if (!r) return;
         const group = uid('grp');
         pushProposals(store, r.value.candidates.map(c => ({
@@ -88,15 +163,19 @@ function Ideation({ store, env, project, select }) {
             title: `Concept: ${c.name}`,
             group,
             target: { type: 'characters', id: null },
-            after: conceptToCharacter(c),
+            after: assigned(conceptToCharacter({name:c.name,hook:c.hook},r.role),r.assignment),
             rationale: c.hook,
             generation: r.generation,
         })), 'AI concepts', { forceReview: true });
     };
     const buildAll = () => {
         store.update(p => (p.premise === premise ? p : { ...p, premise }), 'edit premise');
-        startGeneration(store, env, newRun({ idea: [premise, constraints].filter(Boolean).join('\n'), dials: project.lastDials ?? {} }));
-        env.toast('Building the whole roleplay: follow progress in Project → Generate.', 'ok', 6000);
+        try {
+            startGeneration(store, env, newRun({ project,map:writer.map,assignment:writer.assignment,
+                idea:[premise,constraints].filter(Boolean).join('\n'), dials:project.lastDials ?? {} }));
+            writer.reset();
+        } catch(e) { env.toast(e.message,'error'); return; }
+        env.toast('Building the whole roleplay: follow progress in Home → Generate with AI.', 'ok', 6000);
     };
     return html`<${Section} title="Need an idea? Explore character concepts with AI" open=${false} right=${html`<${CreationRoute} store=${store} project=${project} compact />`}>
         <${TextArea} label="Premise" value=${premise} onChange=${setPremise} rows=${3} stats=${false}
@@ -114,10 +193,10 @@ function Ideation({ store, env, project, select }) {
     </${Section}>`;
 }
 
-function conceptToCharacter(c) {
+function conceptToCharacter(c,kind='character') {
     const card = emptyCardV3(c.name);
     card.data.tags = tidyTags(c.tags);
-    const art = newCharacter(c.name, card);
+    const art = newCharacter(c.name, card, {kind});
     art.concept = c;
     return art;
 }
@@ -134,7 +213,7 @@ function ConceptCard({ store, env, proposal, select }) {
     return html`<div class="cs-cand">
         <div class="cs-row-between"><h5>${c.name}</h5><${Badge} kind="accent">concept</${Badge}></div>
         <div>${c.hook}</div>
-        <dl>
+        ${(c.voice || c.contradiction || c.motive || c.secret || c.dynamic || c.pressure || c.openings?.length || c.replay) && html`<dl>
             <dt>Voice</dt><dd>${c.voice}${c.sample_lines?.length ? html`<br /><em>${c.sample_lines.map(l => `“${l}”`).join(' ')}</em>` : ''}</dd>
             <dt>Contradiction</dt><dd>${c.contradiction}</dd>
             <dt>Motive</dt><dd>${c.motive}${c.secret ? html`<br /><span class="cs-muted">Secret: ${c.secret}</span>` : ''}</dd>
@@ -142,7 +221,7 @@ function ConceptCard({ store, env, proposal, select }) {
             <dt>Pressure</dt><dd>${c.pressure}</dd>
             <dt>Openings</dt><dd>${(c.openings ?? []).map(o => html`<div>• ${o}</div>`)}</dd>
             ${c.replay && html`<dt>Replay</dt><dd>${c.replay}</dd>`}
-        </dl>
+        </dl>`}
         <div class="cs-row">
             <${Button} small kind="primary" icon="check" label=${isHandsFree(store.get()) ? 'Build this one' : 'Develop this'} title="Creates the character and generates everything around it" onClick=${accept} />
             <${Button} small kind="danger" icon="xmark" label="Discard" onClick=${reject} />
@@ -158,15 +237,26 @@ function CharacterEditor(props) {
     const { store, env, project, ch } = props;
     const tab = EDITOR_TABS.some(t => t.id === props.selection?.tab) ? props.selection.tab : 'core';
     const setTab = next => props.setSelection({ type: 'characters', id: ch.id, tab: next });
-    const [advanced, setAdvanced] = useState(false);
+    const [message, setMessage] = useState('');
+    const advanced = EDITOR_TABS.find(t => t.id === tab && t.advanced);
     const progress = characterProgress(ch);
+    const body = useRef(null);
+    const [focus, setFocus] = useState(null);
+    useEffect(() => {
+        if (!focus || tab !== focus.tab) return;
+        const input = body.current?.querySelector(`[data-card-field="${focus.id}"] :is(input,textarea)`);
+        input?.focus();
+        input?.scrollIntoView({ block: 'center' });
+        setFocus(null);
+    }, [tab, focus]);
     const d = ch.card.data;
-    const setPath = (path, value, summary) => store.update(p => editArtifactField(p, 'characters', ch.id, path, value, { summary }), `edit ${path}`);
+    const setPath = (path, value, summary, options) => store.update(p => editArtifactField(p, 'characters', ch.id, path, value, { summary }), `edit ${path}`,options);
     const setData = (field, value) => setPath(`card.data.${field}`, value, `Edited ${CARD_FIELDS[field] ?? field}`);
     const issues = useMemo(() => validateCardV3(ch.card), [ch.card]);
-    const pendingCount = project.proposals.filter(p => p.status === 'pending' && p.target.id === ch.id).length;
+    const reviews=inventory(project);
+    const pendingCount = reviews.proposals.filter(p=>p.target.type==='characters'&&p.target.id===ch.id).length + Number(reviews.adjustments.includes(ch)) + reviews.creative.filter(r=>r.kind==='extraction'&&r.owner===ch.id).length;
     const avatar = ch.avatarMediaId ? findArtifact(project, 'media', ch.avatarMediaId) : null;
-    const tabs = EDITOR_TABS.map(t => ({ ...t, badge: t.id === 'compat' ? issues.filter(i => i.level === 'error').length : t.id === 'greetings' ? 1 + (d.alternate_greetings?.length ?? 0) : undefined }));
+    const tabs = EDITOR_TABS.map(t => ({ ...t, badge: t.id === 'adjust' && pendingAdjustment(project, ch.id) ? 1 : t.id === 'compat' ? issues.filter(i => i.level === 'error').length : t.id === 'greetings' ? 1 + (d.alternate_greetings?.length ?? 0) : undefined }));
     const remove = async () => {
         const pictures = project.media.length - removeCharacter(project, ch.id).media.length;
         const also = pictures === 1 ? ' The picture only it uses goes too.' : pictures > 1 ? ` The ${pictures} pictures only it uses go too.` : '';
@@ -174,36 +264,43 @@ function CharacterEditor(props) {
         store.update(p => removeCharacter(p, ch.id), 'remove character');
         props.setSelection(null);
     };
-    const ep = { ...props, setData, setPath, d, setTab };
+    const linked = linkedStAvatar(ch);
+    const ep = { ...props, setData, setPath, d, setTab, linked };
     const byline = [ch.kind === 'scenario' ? 'Scenario' : 'Character', d.character_version && `v${d.character_version}`, d.creator && `by ${d.creator}`, d.nickname && `“${d.nickname}”`].filter(Boolean).join(' · ');
     return html`<div class="cs-area-head cs-entity-head" style=${avatar ? `background-image:url("${avatar.url}")` : ''}>
             <${Button} small icon="arrow-left" title="Back to characters" onClick=${() => props.setSelection(null)} />
             ${avatar ? html`<img src=${avatar.url} alt="" width="46" height="46" style="border-radius:6px;object-fit:cover;border:1px solid var(--cs-line)" />`
                 : html`<div class="cs-monogram" aria-hidden="true">${monogram(d.name)}</div>`}
             <div class="cs-entity-title"><h3>${d.name || '(unnamed)'}</h3><span class="cs-byline">${byline}</span></div>
-            ${ch.origin?.kind === 'st' && html`<${Badge} kind="accent" title=${`A copy of ${ch.origin.avatar} from SillyTavern`}>ST</${Badge}>`}
+            ${linked && html`<${Badge} kind="accent" title=${`Linked to ${linked} in SillyTavern`}>ST</${Badge}>`}
             ${pendingCount > 0 && html`<${Badge} kind="accent">${pendingCount} pending</${Badge}>`}
             <div class="cs-spacer"></div>
-            <${CreationRoute} store=${store} project=${project} compact />
-            <${Button} small icon="trash" kind="danger" label="Delete character" title="Remove this character from the project" onClick=${remove} />
+            <${Flyout} label="Character tools" icon="sliders" menuClass="cs-character-tools">
+                <${Button} label=${project.creativeReviews?.some(r=>r.kind==='extraction'&&r.owner===ch.id)?'Review extraction':'Decompose character…'} onClick=${()=>props.setArea('creative',{type:'extraction',id:ch.id,tab})} />
+                <${CreationRoute} store=${store} project=${project} compact />
+                ${tabs.filter(t => t.advanced).map(t => html`<${Button} label=${t.label} icon=${t.icon} ariaPressed=${t.id === tab} onClick=${() => setTab(t.id)} />`)}
+                <${Button} small icon="trash" kind="danger" label="Delete character" title=${`Remove ${d.name} from this project`} onClick=${remove} />
+            <//>
         </div>
-        <${Tabs} tabs=${tabs.filter(t => !t.advanced)} active=${tab} onChange=${setTab} right=${html`<${Button} small icon="sliders" label="Advanced" ariaPressed=${advanced || EDITOR_TABS.find(t => t.id === tab)?.advanced} onClick=${() => { setAdvanced(!advanced); if (EDITOR_TABS.find(t => t.id === tab)?.advanced) setTab('core'); }} />`} />
-        ${(advanced || EDITOR_TABS.find(t => t.id === tab)?.advanced) && html`<${Tabs} tabs=${tabs.filter(t => t.advanced)} active=${tab} onChange=${setTab} />`}
-        <div class="cs-area-body">
+        <${Tabs} tabs=${tabs.filter(t => !t.advanced)} active=${tab} onChange=${setTab} />
+        ${advanced && html`<strong class="cs-advanced-title">${advanced.label}</strong>`}
+        <div class="cs-area-body" ref=${body}>
             ${TAB_HELP[tab] && html`<p class="cs-page-intro">${TAB_HELP[tab]}</p>`}
+            <details><summary>Character basics · ${progress.complete}/${progress.total}</summary>
             <div class="cs-character-progress" aria-label="Character basics">
-                ${progress.steps.map(step => html`<button class=${cx('cs-progress-step', step.done && 'is-done')} onClick=${() => setTab(step.tab)} title=${`${step.label}: ${step.done ? 'written' : 'still to write'}`}><${Icon} name=${step.done ? 'circle-check' : 'circle'} />${step.label}</button>`)}
-                <span class="cs-spacer"></span>
-                ${progress.ready ? html`<${Button} small icon="flask" label="Try a conversation" onClick=${() => navigateStudio({ area: 'playtest', selection: { type: 'characters', id: ch.id } })} />` : html`<span class="cs-muted cs-small">${progress.complete} of ${progress.total} basics written</span>`}
-            </div>
+                ${progress.steps.map(step => html`<button class=${cx('cs-progress-step', step.done && 'is-done')} onClick=${() => { setTab(step.tab); setFocus(step); }} title=${`${step.label}: ${step.done ? 'written' : 'still to write'}`}><${Icon} name=${step.done ? 'circle-check' : 'circle'} />${step.label}</button>`)}
+            </div></details>
+            ${progress.ready && html`<${Button} small icon="flask" label="Try a conversation" onClick=${() => navigateStudio({ area: 'playtest', selection: { type: 'characters', id: ch.id } })} />`}
             ${isUntouchedBlank(ch, project) && html`<div class="cs-blank-hint" role="note">
                 <${Icon} name="file-import" />
                 <span>This ${ch.kind === 'scenario' ? 'scenario' : 'character'} is empty. Have a card already? Import it in place of this one, or fill in the fields below.</span>
                 <${Button} small kind="primary" icon="file-import" label="Import card…" onClick=${() => openCardImport({ replaceId: ch.id })} />
             </div>`}
+            ${tab === 'core' && html`<${CharacterWriter} ...${ep} />`}
             ${ch.concept && tab === 'core' && html`<${ConceptPanel} ...${ep} />`}
             ${ch.remix && ['core', 'greetings', 'examples', 'prompts'].includes(tab) && html`<${RemixReport} store=${store} project=${project} ch=${ch} />`}
             ${tab === 'core' && html`<${CoreTab} ...${ep} />`}
+            ${tab === 'adjust' && html`<${AdjustmentChat} ...${ep} message=${message} setMessage=${setMessage} />`}
             ${tab === 'greetings' && html`<${GreetingsTab} ...${ep} />`}
             ${tab === 'examples' && html`<${ExamplesTab} ...${ep} />`}
             ${tab === 'prompts' && html`<${PromptsTab} ...${ep} />`}
@@ -248,12 +345,13 @@ function ConceptPanel({ store, env, project, ch }) {
     const ai = useAiTask(store);
     const [style, setStyle] = useState('');
     const expand = async () => {
-        const r = await ai.run('character.expand', { concept: c, card: ch.card, voiceDirection: ch.voiceDirection, style });
+        const r = await ai.run('character.expand', { characterId:ch.id, concept:c, card:ch.card, voiceDirection:ch.voiceDirection, lockedFacts:ch.remix?.locks, style });
         if (!r) return;
         const group = uid('grp');
         const specs = [];
         for (const [field, value] of Object.entries(r.value.fields ?? {})) {
-            if (value == null || (Array.isArray(value) && !value.length) || value === '') continue;
+            if (!Object.hasOwn(CARD_FIELDS,field) && field !== 'tags') continue;
+            if (field === 'tags' ? !Array.isArray(value) || !value.length : typeof value !== 'string' || !value.trim()) continue;
             specs.push({ task: 'character.expand', title: `Draft ${FIELD_LABELS[field] ?? field}`, group, target: { type: 'characters', id: ch.id, path: `card.data.${field}` }, after: field === 'mes_example' ? tidyExamples(value, ch.card.data.name) : field === 'tags' ? tidyTags(value) : value, rationale: r.value.rationale, generation: r.generation });
         }
         const applied = pushProposals(store, specs, 'AI draft fields');
@@ -262,11 +360,11 @@ function ConceptPanel({ store, env, project, ch }) {
     return html`<${Section} title="Concept" right=${html`<${Button} small icon="xmark" title="Hide concept notes" onClick=${() => store.update(p => editArtifactField(p, 'characters', ch.id, 'concept', undefined, { summary: 'Removed concept notes' }), 'remove concept')} />`}>
         <div class="cs-cand" style="border:none;padding:0">
             <div><strong>${c.hook}</strong></div>
-            <dl>
+            ${(c.voice || c.contradiction || c.motive || c.secret || c.dynamic || c.pressure || c.openings?.length || c.replay) && html`<dl>
                 <dt>Voice</dt><dd>${c.voice}</dd><dt>Contradiction</dt><dd>${c.contradiction}</dd><dt>Motive</dt><dd>${c.motive}</dd>
                 ${c.secret && html`<dt>Secret</dt><dd>${c.secret}</dd>`}<dt>Dynamic</dt><dd>${c.dynamic}</dd><dt>Pressure</dt><dd>${c.pressure}</dd>
                 <dt>Openings</dt><dd>${(c.openings ?? []).join(' · ')}</dd>
-            </dl>
+            </dl>`}
         </div>
         <div class="cs-row">
             <input class="text_pole" style="flex:1" placeholder="Style notes for the draft (optional): POV, length, formatting…" value=${style} onInput=${e => setStyle(e.currentTarget.value)} aria-label="Style notes" />
@@ -290,20 +388,19 @@ function CoreTab(p) {
     const ai = useAiTask(store);
     const building = (project.generationRuns ?? []).find(r => r.status === 'running' && r.state?.characterId === ch.id && isRunning(r.id));
     const critique = async () => {
-        const lore = (ch.links?.lorebooks ?? []).flatMap(id => Object.values(findArtifact(project, 'lorebooks', id)?.data?.entries ?? {}));
-        const r = await ai.run('character.critique', { card: ch.card, lore });
+        const r = await ai.run('character.critique',critiqueArgs(project,ch));
         if (!r) return;
         const group = uid('grp');
         const specs = [];
         const notes = [];
         for (const issue of r.value.issues ?? []) {
-            if (issue.replacement && CARD_FIELDS[issue.field]) {
+            if (typeof issue.replacement === 'string' && issue.replacement.trim() && Object.hasOwn(CARD_FIELDS,issue.field)) {
                 specs.push({ task: 'character.critique', title: `Fix ${CARD_FIELDS[issue.field]} (${issue.severity})`, group, target: { type: 'characters', id: ch.id, path: `card.data.${issue.field}` }, after: issue.replacement, rationale: `${issue.problem} → ${issue.suggestion}`, generation: r.generation });
             } else {
                 notes.push({ level: issue.severity === 'high' ? 'error' : issue.severity === 'medium' ? 'warn' : 'info', path: issue.field, message: `${issue.problem} — ${issue.suggestion}` });
             }
         }
-        pushProposals(store, specs, 'AI critique');
+        pushProposals(store, specs, 'AI critique', {forceReview:true});
         store.update(pr => editArtifactField(pr, 'characters', ch.id, 'critique', { time: new Date().toISOString(), strengths: r.value.strengths ?? [], notes, model: r.generation.label }, { actor: 'ai', summary: 'AI critique' }), 'AI critique');
     };
     return html`
@@ -317,16 +414,17 @@ function CoreTab(p) {
             <${TextInput} label="Creator" value=${d.creator} onChange=${v => setData('creator', v)} />
             <${TextInput} label="Version" value=${d.character_version} onChange=${v => setData('character_version', v)} />
         </div></${Section}>
-        ${ch.origin?.kind === 'st' && html`<div class="cs-st-copy">
+        ${p.linked && html`<div class="cs-st-copy">
             <${Icon} name="feather-pointed" />
-            <span class="cs-grow">A copy of <strong>${ch.origin.avatar}</strong> from SillyTavern. Improve it here; SillyTavern changes only when you apply it, and its current version is kept as a backup.</span>
+            <span class="cs-grow">Linked to <strong>${p.linked}</strong>. SillyTavern changes only when you apply edits, and its current version is kept as a backup.</span>
             <${Button} small icon="upload" label="Apply to SillyTavern…" onClick=${() => p.setTab('publish')} />
         </div>`}
         <${Section} title="Build more or review this character with AI" open=${false}><div class="cs-row">
             <${Button} kind="gild" icon="feather-pointed" label=${building ? 'Building…' : 'Build the rest for me'} disabled=${building}
                 title="Fills every empty field, then writes openings, lore, a preset, regex, Quick Replies and image prompts around this character. Fields you wrote are kept."
                 onClick=${() => developCharacter(store, env, ch.id)} />
-            <${Button} kind="ai" icon="magnifying-glass-chart" label="Critique & fix" title=${isHandsFree(project) ? 'Reviews the card and applies the concrete fixes (undo with Ctrl+Z)' : 'Reviews the card and proposes fixes'} onClick=${critique} disabled=${ai.busy} />
+            <${Button} kind="ai" icon="magnifying-glass-chart" label="Critique & fix" title="Reviews the card and proposes fixes" onClick=${critique} disabled=${ai.busy} />
+            ${ai.preview('character.critique',critiqueArgs(project,ch))}
             <${AiStatus} ai=${ai} />
             ${!building && html`<span class="cs-muted cs-small">${buildsWhat(ch)}</span>`}
         </div>
@@ -345,11 +443,12 @@ function CoreTab(p) {
 
 function GreetingsTab(p) {
     const { d, setData, store, ch, project } = p;
+    const reorder=order=>p.setPath('card',reorderOpeningAlternates(ch.card,order),'Reordered alternate openings',{merge:false});
     const ai = useAiTask(store);
     const [direction, setDirection] = useState('');
     const context = characterContext({ store, project, ch, field: 'alternate_greetings' });
     const gen = async () => {
-        const r = await ai.run('character.greetings', { ...context.args(), count: 3, direction });
+        const r = await ai.run('character.greetings', { ...context.args(), direction });
         if (!r) return;
         const alt = r.value.greetings.filter(g => !g.group_only);
         const grp = r.value.greetings.filter(g => g.group_only);
@@ -361,16 +460,22 @@ function GreetingsTab(p) {
     };
     return html`
         <${AiField} ...${p} field="first_mes" label="First message" rows=${8} />
+        <${OpeningIllustrationControls} store=${store} env=${p.env} project=${project} ch=${ch} slotKey="first" />
+        <p class="cs-muted cs-small">Opening illustrations are saved with the character and included when you apply/export the card. They are reused in new chats, not generated on every chat or save. Existing chat messages are not rewritten. Use CHARX to carry illustration files between installations.</p>
         <div class="cs-ai-box">
             <div class="cs-row">
                 <input class="text_pole" style="flex:1" placeholder="Direction for new openings (optional): different place, time, mood, relationship stage…" value=${direction} onInput=${e => setDirection(e.currentTarget.value)} aria-label="Greeting direction" />
-                <${Button} kind="ai" icon="wand-magic-sparkles" label="Generate 3 distinct openings" onClick=${gen} disabled=${ai.busy} />
+                <${Button} kind="ai" icon="wand-magic-sparkles" label="Generate alternate openings" onClick=${gen} disabled=${ai.busy} />
             </div>
+            ${ai.preview('character.greetings',{ ...context.args(), direction })}
             ${context.panel}
             <${AiStatus} ai=${ai} />
         </div>
         <${PendingFor} store=${store} project=${project} type="characters" id=${ch.id} path="card.data.alternate_greetings" />
-        <${StringList} label="Alternate greetings" items=${d.alternate_greetings} multiline onChange=${v => setData('alternate_greetings', v)} addLabel="Add greeting" hint="Offered as swipes on the first message." />
+        <${StringList} label="Alternate greetings" items=${d.alternate_greetings} multiline onChange=${v => setData('alternate_greetings', v)} addLabel="Add greeting" hint="Offered as swipes on the first message."
+            onMove=${(from,to)=>{const order=(d.alternate_greetings??[]).map((_,i)=>i);[order[from],order[to]]=[order[to],order[from]];reorder(order)}}
+            onRemove=${index=>reorder((d.alternate_greetings??[]).map((_,i)=>i).filter(i=>i!==index))}
+            renderAfter=${(_text,i)=>html`<${OpeningIllustrationControls} store=${store} env=${p.env} project=${project} ch=${ch} slotKey=${`alt:${i}`} />`} />
         <${PendingFor} store=${store} project=${project} type="characters" id=${ch.id} path="card.data.group_only_greetings" />
         <${StringList} label="Group-only greetings (V3)" items=${d.group_only_greetings} multiline onChange=${v => setData('group_only_greetings', v)} addLabel="Add group greeting"
             hint="Valid V3 and required by the spec (may be empty). SillyTavern 1.19 stores but does not use them." />
@@ -435,6 +540,7 @@ function LoreTab({ store, env, project, ch, d, setPath, select }) {
     const link = id => setPath('links.lorebooks', [...(ch.links?.lorebooks ?? []), id], 'Linked lorebook');
     const unlink = id => setPath('links.lorebooks', (ch.links?.lorebooks ?? []).filter(x => x !== id), 'Unlinked lorebook');
     return html`
+        <${Button} label="Browse all project books" onClick=${() => navigateStudio({ area: 'lore' })} />
         <${Section} title=${`Embedded lorebook (character_book) · ${book?.entries?.length ?? 0} entries`}>
             <div class="cs-muted cs-small">SillyTavern does not use an embedded book until the user imports it as a World Info file (ST asks once per character). If that world stays linked, ST rebuilds the embedded book from it on every save, dropping book-level settings and entry name/priority.</div>
             ${book?.entries?.length ? html`<ul class="cs-list">${book.entries.slice(0, 50).map((e, i) => html`<li class="cs-list-item" key=${i}><${Icon} name=${e.constant ? 'circle' : 'key'} /><span class="cs-grow">${e.comment || e.name || (e.keys ?? []).join(', ')}</span><span class="cs-muted cs-small">${(e.keys ?? []).slice(0, 4).join(', ')}</span></li>`)}</ul>` : html`<div class="cs-muted">No embedded entries.</div>`}
@@ -565,7 +671,8 @@ function CompatTab({ ch, issues }) {
     `;
 }
 
-function PublishTab({ store, env, project, ch, d }) {
+function PublishTab({ store, env, project, ch, d, linked }) {
+    const [linkOpen, setLinkOpen] = useState(false);
     const [busy, setBusy] = useState('');
     const [review, setReview] = useState(null);
     const [lastNotes, setLastNotes] = useState([]);
@@ -576,6 +683,7 @@ function PublishTab({ store, env, project, ch, d }) {
     const assetFiles = async () => {
         const out = {};
         for (const [path, mid] of Object.entries(ch.assetFiles ?? {})) {
+            if(isOpeningAssetPath(path))continue;
             const m = findArtifact(project, 'media', mid);
             if (m) out[path] = await mediaBytes(env, m);
         }
@@ -584,7 +692,8 @@ function PublishTab({ store, env, project, ch, d }) {
     const doExport = async kind => {
         setBusy(kind);
         try {
-            let card = ch.card;
+            let card = cardForSt(project,ch);
+            const openings=kind==='charx'?await collectOpeningExport(env,project,ch):{};
             let files = kind === 'charx' ? await assetFiles() : {};
             if (kind === 'charx' && Object.keys(ch.sprites ?? {}).length) {
                 // Expression sprites ride along as emotion assets; SillyTavern's CHARX import makes them sprites again.
@@ -597,27 +706,41 @@ function PublishTab({ store, env, project, ch, d }) {
                 card = withSprites.card;
                 files = { ...files, ...withSprites.files };
             }
-            const r = exportCard(kind, { card, topLevelExtras: ch.topLevelExtras, image: await cardImage(), assetFiles: files });
+            const r = exportCard(kind, { card, topLevelExtras: ch.topLevelExtras, image: await cardImage(), assetFiles: files, ...openings });
             downloadBlob(r.bytes, `${safeName(d.name)}.${r.ext}`, r.mime);
             setLastNotes(r.notes);
             store.update(p => logHistory(p, { target: { type: 'characters', id: ch.id }, action: 'export', summary: `Exported ${kind}` }), 'export');
         } catch (e) { env.toast(`Export failed: ${e.message}`, 'error'); } finally { setBusy(''); }
     };
-    const linked = ch.origin?.kind === 'st' ? ch.origin.avatar : ch.stAvatar;
+    const unlink = () => {
+        store.update(p => setStAvatar(p, project.id, ch, ''), 'unlink ST character', { merge: false });
+        setLastNotes([]);
+        env.toast(`Unlinked ${linked}. Your draft, pictures and SillyTavern card are unchanged.`, 'ok');
+    };
     const prepareApply = async () => {
         setBusy('apply');
         try {
             const current = await getStCharacter(linked);
-            const diff = jsonDiff(current?.data ?? {}, cardForSt(project, ch).data, 'data').filter(x => !/^data\.extensions\.(fav)$/.test(x.path));
-            setReview({ current, diff });
+            const card=cardForSt(project,ch);
+            const diff = jsonDiff(current?.data ?? {}, card.data, 'data').filter(x => !/^data\.extensions\.(fav)$/.test(x.path));
+            assertStTarget(store.get(), project.id, ch);
+            setReview({ linked, diff, card });
         } catch (e) { env.toast(`Could not read ${linked} from SillyTavern: ${e.message}`, 'error'); } finally { setBusy(''); }
     };
     const apply = async () => {
         setBusy('apply');
         try {
             await env.storage.saveSnapshot(store.get(), `Before applying ${d.name} to SillyTavern`, 'auto').catch(() => {});
-            const { backup, fidelity, renamed } = await applyCardToSt(linked, cardForSt(project, ch), ch.topLevelExtras);
+            const checkReview = () => {
+                const latest = store.get();
+                const current = assertStTarget(latest, project.id, ch);
+                if (linked !== review.linked || JSON.stringify(cardForSt(latest, current)) !== JSON.stringify(review.card)) {
+                    throw new Error('The character changed since review. Review its changes again before applying.');
+                }
+            };
+            const { backup, fidelity, renamed, openingError, error } = await applyCardToSt(linked, review.card, ch.topLevelExtras, checkReview);
             recordBackup(store, backup, `Applied ${d.name} to SillyTavern (${linked})`);
+            if(error||openingError)throw new Error(error||openingError);
             setLastNotes([
                 'Applied through /api/characters/merge-attributes. The previous version is saved under Snapshots → Live SillyTavern backups.',
                 ...(renamed ? ['Name changes are not applied to the ST file name; use ST’s rename if needed.'] : []),
@@ -628,19 +751,18 @@ function PublishTab({ store, env, project, ch, d }) {
         } catch (e) { env.toast(`Apply failed: ${e.message}`, 'error', 8000); } finally { setBusy(''); }
     };
     const createInSt = async () => {
-        if (!(await env.confirm(`Create ${d.name} as a new character in SillyTavern?`, 'The card is imported as a PNG with both chunks; the studio then reads it back to report anything ST changed.'))) return;
+        if (!(await env.confirm(`Create ${d.name} as a new character in SillyTavern?`, 'Studio will link this draft to the new card for future updates and chat illustrations. Existing cards stay unchanged.'))) return;
         setBusy('create');
         try {
             const card = cardForSt(project, ch);
+            await verifyOpeningImages(card);
             const r = exportCard('png-v3', { card, topLevelExtras: ch.topLevelExtras, image: await cardImage() });
-            const avatar = await importIntoSt(r.bytes, 'png', `${safeName(d.name)}.png`);
-            const stored = await getStCharacter(avatar);
-            const { fidelityReport } = await import('../../st/live.js');
+            const { avatar, stored } = await createLinkedStCharacter(store, project.id, ch, r.bytes, `${safeName(d.name)}.png`);
             const fid = fidelityReport(card, stored);
-            store.update(p => logHistory(editArtifactField(p, 'characters', ch.id, 'stAvatar', avatar, { summary: `Created in SillyTavern as ${avatar}` }), { actor: 'st', action: 'create-live', target: { type: 'characters', id: ch.id }, summary: `Created ${avatar} in SillyTavern` }), 'create in ST');
+            const openingError=openingStorageError(card,stored);if(openingError)throw new Error(`Created ${avatar}. ${openingError}`);
             setLastNotes([`Created ${avatar}.`, ...(fid.length ? [`Differences after ST import: ${fid.slice(0, 8).map(f => `${f.kind} ${f.path}`).join('; ')}`] : ['Verified: SillyTavern stored the card data unchanged.'])]);
-            env.toast(`Created ${avatar} in SillyTavern`, 'ok');
-        } catch (e) { env.toast(`Create failed: ${e.message}`, 'error', 8000); } finally { setBusy(''); }
+            env.toast(`Created and linked ${avatar} in SillyTavern`, 'ok');
+        } catch (e) { env.toast(e.message, 'error', 8000); } finally { setBusy(''); }
     };
     return html`
         <div class="cs-next-step"><div><strong>Download a character card</strong><p>PNG works with SillyTavern and includes the portrait and character text. Choose CHARX to include extra assets and expressions.</p></div><div class="cs-row">
@@ -653,16 +775,21 @@ function PublishTab({ store, env, project, ch, d }) {
                 <td class="cs-small cs-muted">${k.hint}</td></tr>`)}</tbody></table>
         </${Section}>
         <${Section} title="SillyTavern">
-            ${linked ? html`<div class="cs-row">
+            ${linked ? html`<div class="cs-row cs-st-link">
                     <span>Linked to <strong>${linked}</strong>.</span>
                     <${Button} kind="primary" icon="upload" label="Review & apply to SillyTavern…" onClick=${prepareApply} disabled=${!!busy} />
                 </div>`
                 : html`<div class="cs-muted">Not linked to a SillyTavern character.</div>`}
-            <div class="cs-row"><${Button} icon="user-plus" label="Create as new SillyTavern character" onClick=${createInSt} disabled=${!!busy} /></div>
+            <div class="cs-row cs-st-link">
+                <${Button} icon="link" label=${linked ? 'Change linked character…' : 'Link to SillyTavern character…'} onClick=${() => setLinkOpen(true)} disabled=${!!busy} />
+                ${linked && html`<${Button} icon="link-slash" label="Unlink character" onClick=${unlink} disabled=${!!busy} />`}
+                <${Button} icon="user-plus" label="Create as new SillyTavern character" onClick=${createInSt} disabled=${!!busy} />
+            </div>
+            ${linkOpen && html`<${StCharacterPicker} store=${store} env=${env} project=${project} linkTo=${ch} onClose=${() => setLinkOpen(false)} />`}
             ${busy && html`<div class="cs-ai-status"><span class="cs-spin"><${Icon} name="spinner" /></span> Working…</div>`}
         </${Section}>
         ${lastNotes.length > 0 && html`<${Section} title="Result">${lastNotes.map(n => html`<div class="cs-small">• ${n}</div>`)}</${Section}>`}
-        ${review && html`<${Modal} title=${`Apply ${d.name} to SillyTavern (${linked})`} onClose=${() => setReview(null)} wide
+        ${review && review.linked === linked && html`<${Modal} title=${`Apply ${d.name} to SillyTavern (${linked})`} onClose=${() => setReview(null)} wide
             footer=${html`<${Button} label="Cancel" onClick=${() => setReview(null)} /><${Button} kind="primary" icon="upload" label=${`Apply ${review.diff.length} change(s)`} onClick=${apply} disabled=${!review.diff.length || busy === 'apply'} />`}>
             <div class="cs-muted cs-small">These fields differ between SillyTavern and the project. Applying overwrites SillyTavern's version; a backup of the current ST data is stored first.</div>
             ${review.diff.length ? html`<table class="cs-table"><thead><tr><th>Field</th><th>Change</th><th>SillyTavern now</th><th>Project</th></tr></thead><tbody>

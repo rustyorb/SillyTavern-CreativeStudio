@@ -4,12 +4,40 @@ Open Creative Studio with the feather in SillyTavern’s top bar, or **Ctrl+Shif
 
 ## Choose a starting point on Home
 
+**Characters → From composition…** (also under **Project items → Add to characters & scenarios**) uses a saved project identity. Choose a situation if needed, select a Character profile, then **Generate card**. The new card opens in Write. **Save adaptation** adds a reusable edition only; **Generate card** writes a separate draft from it. Neither publishes anything. Use **Export & use** when you’re ready to share.
+
+To reuse a card, open **Character tools → Decompose character…**. Check each passage (including individual greetings); start with **Balanced** and **Grounded**, then **Extract components**. In **Review extraction**, keep pride in tea under Identity, put the landlord negotiation in Source edition, and assign or reject uncertain claims. Split a claim and edit both parts, merge with the previous claim, or change its category. **Re-extract passages** sends only that claim’s quotes using Re-extraction options; accept the replacement or keep the original. **Save composition** adds the selected writing to This project without editing the card. Inspector → Review → All takes you back to a pending decision.
+
+For reusable identities open **Advanced tools → Creative Library** (also in Find and Help). Start in **This project**. Open a Character and choose **Create adaptation…**. Use **Manual** offline, **Reviewed** for a comparison, or **Automatic** to save valid results unless a conflict needs your input. After saving, choose **Open saved adaptation → Generate card**. Character Profiles controls writing methodology; World edits lorebooks and Project items lists the current project’s artifacts.
+
 - **Import a card** opens a PNG, CHARX or JSON character file. Dropping a card on the studio works too.
 - **From SillyTavern** brings a copy of an existing character, its world information and expressions into your project.
 - **Write a character** starts a blank character you can fill in yourself.
 - **Generate with AI** turns an idea into a character. Choose **Character & openings** for a focused start, **Character & world** to add lore and image prompts, or **Complete toolkit** for presets, text cleanup and Quick Replies too. Customize tone and individual steps if needed. Your idea and scope are saved when you leave the page.
 
-AI generation uses the connection selected in **AI setup** and your provider’s normal usage terms. Importing, editing and exporting do not need an AI connection.
+AI generation uses the connection selected in **Studio tools → AI setup** and your provider’s normal usage terms. Importing, editing and exporting do not need an AI connection.
+
+## Create the first portrait with NanoGPT (1.3.5 fork)
+
+Select NanoGPT in Image settings, save your key, and choose a generation-capable image model. No portrait upload is needed for a new character. Write a picture prompt and press **Generate picture**; the first portrait is saved and selected as the avatar. Subsequent pictures can use it as their reference, or you can explicitly uncheck the reference option to generate a fresh picture from text. The regular creation pipeline can also run its selected **Portrait** step through NanoGPT. Image/provider/save failures are not automatically retried. Model-specific prompt limits are checked before image submission; shorten an overlong prompt rather than losing its identity/style constraints to silent truncation.
+
+## Save illustrated openings in the character card (1.4.0 fork)
+
+Open a character → **Openings**. With a selected portrait, NanoGPT editing model and creation text connection configured, press **Generate illustration** beside the first message or an alternate greeting. No chat needs to be open. The character stays visible; the user stays off-screen. Use **Replace illustration** to regenerate deliberately or **Remove illustration** to unlink it. Text/portrait edits show an outdated warning without spending credits.
+
+Use **Export & use → Review & apply to SillyTavern…**, or **Create as new SillyTavern character**, to put the saved pictures into the native card's future openings. Existing chat history is not changed. Moving/removing alternate rows preserves the correct image association, even for identical text; undo works normally.
+
+For sharing or another installation, **Download CHARX**: it bundles and relinks the pictures. PNG/JSON only retain local links and cannot carry the extra files. Applying, exporting and importing reuse saved images without generating again. Missing images must be replaced/removed or restored from the original CHARX.
+
+## Illustrate the current chat with NanoGPT (1.3.5 fork)
+
+After importing the active character through **From SillyTavern**, keep that character's chat open and go to **Pictures → Image settings → NanoGPT**. Enter your key and press **Save key**, choose an image-editing model (for example `bytedance/seedream-v5.5` or `hidream-o1-image`), and leave output resolution on **Auto** to use a supported size. Your existing creation text connection is used for scene analysis; it can also be NanoGPT.
+
+After initial configuration, return to your normal chat and choose **More menu → Illustrate current scene** (after Continue). It creates or reuses the character/project in the background, uses the portrait and LLM-written scene instructions, and attaches the result to the latest visible character message. **It does not open Studio.** The button is disabled if that reply already has an image, including inline images. The original avatar and message text stay unchanged; no new chat message is created. Missing setup reports an error with no paid image request. The separate **Pictures → Illustrate current scene** button remains a gallery-only preview action, with optional visual direction. Both use your viewpoint and ask the model to hide your face. Your body usually stays out of frame, but your hands or arms can appear naturally during interactions.
+
+The default context is 12 messages (configurable up to 40, also text-bounded). The action currently supports one-character chats, and refuses a chat belonging to another character. Missing references and unsupported models never fall back to a fresh text-to-image person. In the Pictures preview, **Cancel scene illustration** stops further stages; the background chat action cancels when its chat/message changes. An image request already submitted may still be billed. There are no automatic image retries.
+
+**Save key** stores the key for this ST account in this browser and reuses it after reload/restart. **Forget saved key** removes it; other devices/browsers need their own key. It is separate from projects/exports/settings, but same-site scripts/extensions can read browser storage—it is not an encrypted vault. Optional ST vault selection still requires API-key exposure already enabled on that server; Studio never enables it. The strict whole-chat/metadata comparison was removed in 1.3.3; native reply ownership and duplicate-image checks remain.
 
 ## Remix two characters (1.2.0)
 
@@ -31,10 +59,9 @@ The resulting character's **Remix · word counts** panel shows live counts and e
 its writing fields also carries those minimums and locked facts into later edits. Review the model's prose for
 consistency; automatic age checks catch explicit numeric age conflicts, not every possible semantic contradiction.
 
-Dialogue generation now asks for natural variation within and between both speakers' messages: speech alone,
-action alone, speech/action/more speech, and other scene-driven mixtures without a fixed rotation. Existing
-examples are preserved; use **Voice → Ask AI → Rewrite** to regenerate them with the new guidance. These directions
-can be edited or reset under **AI instructions → Natural, varied example dialogue**.
+Choose **Character profile** on **Write** or when generating. **Advanced tools → Character Profiles** lets you
+duplicate a writer, tune dialogue under **Guidance by fields → mes_example**, or start with no shared modules.
+Existing examples stay intact until you change them. Use **Voice → Ask AI → Rewrite** to draft a replacement.
 
 ## Make the character yours
 
@@ -59,7 +86,7 @@ It leads over other voice/style instructions for AI-written dialogue and opening
 boxes work in both **Structured** and **Raw text**. For example: “Clipped London accent; questions end in ‘yeah?’;
 keep slang light.” This is writing guidance, not a text-to-speech setting.
 
-The top bar tells you whether AI edits apply directly or wait for review. You can undo project changes with **Ctrl+Z** outside text fields. **Advanced tools → AI instructions** lets you inspect, change and reset the writing instructions.
+**Studio tools** shows whether ordinary AI field edits apply directly or wait for review. **Adjust with AI** always waits for approval. You can undo project changes with **Ctrl+Z** outside text fields. **Advanced tools → AI instructions** lets you inspect, change and reset the writing instructions.
 
 ## Add a portrait and world details
 
@@ -89,8 +116,8 @@ Use **Create as new SillyTavern character**, or **Review & apply** for an existi
 
 ## Find the rest
 
-**Advanced tools** contains writing presets, text cleanup (regex), Quick Replies and AI instructions. The character editor’s **Advanced** button reveals prompt overrides, metadata, extension data and compatibility checks.
+**Advanced tools** contains writing presets, text cleanup (regex), Quick Replies and AI instructions. In the character editor, **Character tools** reveals prompt overrides, metadata, extension data and compatibility checks.
 
-To remove an advanced item, use **Delete** beside its name in the project library or workshop list. **Delete set** removes a whole Quick Reply set; **Delete button** removes only the selected reply. **Delete preset** removes the whole preset; custom prompts have their own Delete control. The confirmation names the item and explains what is included. These actions affect the project copy, leaving installed SillyTavern items alone. Choose **Undo** in the notification to restore it. The top-bar Undo remains available after the notification closes. Built-in prompt slots can be disabled with their checkbox instead of deleted.
+To remove an advanced item, use **Delete** beside its name in the project library or workshop list. **Delete set** removes a whole Quick Reply set; **Delete button** removes only the selected reply. **Delete preset** removes the whole preset; custom prompts have their own Delete control. The confirmation names the item and explains what is included. These actions affect the project copy, leaving installed SillyTavern items alone. Choose **Undo** in the notification to restore it. **Studio tools → Undo** remains available after the notification closes. Built-in prompt slots can be disabled with their checkbox instead of deleted.
 
-**Help** is searchable, works without AI, and has buttons that open the relevant screen. **Find** / **Ctrl+K** jumps to workshops, characters and actions. On small screens, **Project items** opens the project library.
+**Help** is searchable, works without AI, and has buttons that open the relevant screen. **Find** / **Ctrl+K** jumps to workshops, characters and actions. **Project items** shows or hides the project library.

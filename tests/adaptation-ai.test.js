@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createProject} from '../src/core/project.js';
+import {save,resolve,pin} from '../src/core/creative.js';
+import {adaptation,saveEdition} from '../src/core/adaptation.js';
+import {proposedEdition} from '../src/ai/adaptation.js';
+import {prepareTask} from '../src/ai/tasks.js';
+const p=createProject();
+const facts=['Voice','Situation','Abilities','Background','Examples','Appearance','Setting'].map((category,i)=>({category,version:1,id:`p_${i}`,revision:1,name:category,text:['Proud of tea','PRIVATE landlord','Magic','Ancient fox','Show foxfire','Flick tail','Spirit lore'][i]}));
+p.creative=[...facts,{type:'Character',name:'Kotone',refs:facts.map(pin),id:'p_k',revision:1,version:1}].reduce(save,p.creative);
+const plan=adaptation(p,'p_k','Species','Automatic');plan.target='Human';plan.rows[0].action='Preserve';plan.rows[1].action='Remove';
+const decisions=plan.rows.map((r,i)=>({...r,action:['Preserve','Remove','Remove','Replace','Adapt','Adapt','Replace'][i],text:[r.text,'','','32, retired farmer','Talk tea','Blush','Village lore'][i],reason:'human',conflict:''}));
+decisions.push({...decisions[0],id:'',action:'Add',category:'Situation',text:'Neighbor'});
+test('AI transformations are bounded by author choices and effective content',()=>{
+    const request=prepareTask('creative.adapt',{project:p,plan});
+    assert.doesNotMatch(request.user,/PRIVATE/);assert.ok(request.strict);
+    for(const bad of [{id:'p_other'},{text:'changed'},{action:'Remove',text:''},{execute:1}])assert.throws(()=>proposedEdition(p,plan,{decisions:[{...decisions[0],...bad},...decisions.slice(1)]}));
+    const review=proposedEdition(p,plan,{decisions});
+    const lib=saveEdition(p,review).creative;
+    assert.deepEqual(resolve(lib,Object.values(lib.heads).at(-1)).facts.map(f=>f.text),['Proud of tea','32, retired farmer','Talk tea','Blush','Village lore','Neighbor']);
+    const temple=proposedEdition(p,{...plan,target:'Temple'},{decisions:decisions.map((r,i)=>i===2?{...r,action:'Preserve',text:'Magic'}:r)});
+    assert.equal(temple.rows[2].text,'Magic');
+    const conflict=proposedEdition(p,plan,{decisions:[{...decisions[0],conflict:'Magic required but forbidden'},...decisions.slice(1)]});
+    assert.throws(()=>saveEdition(p,conflict),/Resolve/);
+    assert.throws(()=>saveEdition({...p,id:'other'},review),/changed/);
+});

@@ -1,18 +1,21 @@
 // Three-pane workbench: project tree | area editor | inspector.
-import { html, useState, useEffect, useRef, Icon, Button, Badge, cx } from './kit.js';
-import { artifactName, upsertArtifact, newCharacter, unusedMedia } from '../core/project.js';
+import { html, useState, Flyout, Icon, Button, Badge, cx } from './kit.js';
+import { artifactName, upsertArtifact, newCharacter, newLorebookArtifact, unusedMedia } from '../core/project.js';
 import { openCardImport } from './importer.js';
 import { openPullPicker } from './st-pull.js';
 import { removeUnusedPictures, PicturesArea } from './areas/media.js';
 import { ProjectArea } from './areas/project.js';
 import { CharactersArea } from './areas/characters.js';
+import { CompositionPicker } from './composition-picker.js';
 import { LoreArea } from './areas/lore.js';
 import { PromptsArea } from './areas/prompts.js';
 import { RegexArea } from './areas/regex.js';
 import { ScriptsArea } from './areas/scripts.js';
 import { PlaytestArea } from './areas/playtest.js';
 import { Inspector } from './inspector.js';
-import { newLorebookArtifact } from './areas/lore.js';
+import { CreativeLibrary } from './creative-library.js';
+import { Extraction } from './extraction.js';
+import { Adaptation } from './adaptation.js';
 import { newPresetArtifact } from './areas/prompts.js';
 import { newRegexArtifact } from './areas/regex.js';
 import { newQrSetArtifact } from './areas/scripts.js';
@@ -45,11 +48,7 @@ export function Workspace(props) {
     const [filter, setFilter] = useState('');
     const [allGroups, setAllGroups] = useState(false);
 
-    const select = (type, id, tab) => {
-        setSelection({ type, id, tab });
-        setArea(AREA_FOR_TYPE[type] ?? area);
-        props.closeLibrary?.();
-    };
+    const select = (type, id, tab) => setArea(AREA_FOR_TYPE[type] ?? area, { type, id, tab });
 
     const create = (type, make) => {
         const art = make();
@@ -58,7 +57,10 @@ export function Workspace(props) {
     };
     const unusedCount = unusedMedia(project).length;
 
-    const areaProps = { ...props, select };
+    const [picker,showPicker]=useState(null);
+    const fromComposition=(initial='')=>showPicker({projectId:project.id,initial});
+    const areaProps = { ...props, select, fromComposition };
+    const Creative = selection?.type==='extraction'?Extraction:selection?.type==='adaptation'?Adaptation:CreativeLibrary;
     const q = filter.trim().toLowerCase();
 
     return html`<div class=${cx('cs-workspace', !inspectorOpen && 'cs-no-inspector', props.libraryOpen && 'cs-library-open')}>
@@ -68,7 +70,7 @@ export function Workspace(props) {
                 <${Icon} name="magnifying-glass" />
                 <input class="text_pole" placeholder="Filter project…" value=${filter} onInput=${e => setFilter(e.currentTarget.value)} aria-label="Filter project tree" />
             </div>
-            <button class=${cx('cs-tree-root', area === 'project' && !selection && 'active')} onClick=${() => { setSelection(null); setArea('project'); }}>
+            <button class=${cx('cs-tree-root', area === 'project' && !selection && 'active')} onClick=${() => setArea('project')}>
                 <${Icon} name="diagram-project" /> <span>${project.name}</span>
             </button>
             ${TREE.filter(t => allGroups || q || project[t.type].length || t.type === 'characters' || t.area === area).map(t => {
@@ -80,7 +82,7 @@ export function Workspace(props) {
                             <${Icon} name=${isCollapsed ? 'caret-right' : 'caret-down'} /><${Icon} name=${t.icon} /> <span>${t.label}</span> <${Badge}>${project[t.type].length}</${Badge}>
                         </button>
                         ${t.create && html`<${Button} small icon="plus" title=${`New ${t.label.toLowerCase()}`} onClick=${() => create(t.type, t.create)} />`}
-                        ${t.menu && html`<${AddMenu} label=${`Add to ${t.label.toLowerCase()}`} items=${t.menu.map(i => ({ ...i, run: i.run ?? (() => create(t.type, i.create)) }))} />`}
+                        ${t.menu && html`<${AddMenu} label=${`Add to ${t.label.toLowerCase()}`} items=${[...t.menu.map(i => ({ ...i, run: i.run ?? (() => create(t.type, i.create)) })),{icon:'book',label:'From composition…',run:()=>fromComposition()}]} />`}
                         ${t.type === 'media' && unusedCount > 0 && html`<${Button} small icon="broom" title=${`Remove ${unusedCount} unused picture${unusedCount === 1 ? '' : 's'}`} onClick=${() => removeUnusedPictures(store, env)} />`}
                     </div>
                     ${!isCollapsed && html`<ul class="cs-tree-items">
@@ -107,9 +109,11 @@ export function Workspace(props) {
             ${area === 'scripts' && html`<${ScriptsArea} ...${areaProps} />`}
             ${area === 'playtest' && html`<${PlaytestArea} ...${areaProps} />`}
             ${area === 'media' && html`<${PicturesArea} ...${areaProps} />`}
+            ${area === 'creative' && html`<${Creative} key=${Creative===CreativeLibrary?'library':selection.id} ...${areaProps} />`}
         </main>
+        ${picker?.projectId===project.id && html`<${CompositionPicker} ...${areaProps} initial=${picker.initial} close=${()=>showPicker(null)} />`}
         ${inspectorOpen ? html`<${Inspector} ...${areaProps} />` : html`<nav class="cs-rail" aria-label="Inspector">
-            <button class="cs-rail-btn" title="AI proposals" onClick=${() => props.openInspectorAt('proposals')}><${Icon} name="wand-magic-sparkles" />${props.pending > 0 && html`<${Badge} kind="accent">${props.pending}</${Badge}>`}</button>
+            <button class="cs-rail-btn" title="Review" onClick=${() => props.openInspectorAt('proposals')}><${Icon} name="wand-magic-sparkles" />${props.pending > 0 && html`<${Badge} kind="accent">${props.pending}</${Badge}>`}</button>
             <button class="cs-rail-btn" title="History" onClick=${() => props.openInspectorAt('history')}><${Icon} name="clock-rotate-left" /></button>
             <button class="cs-rail-btn" title="Snapshots & live backups" onClick=${() => props.openInspectorAt('snapshots')}><${Icon} name="camera" /></button>
         </nav>`}
@@ -134,43 +138,12 @@ function treeRows(t, project, q) {
     return rows.filter(match);
 }
 
-/** A tree group's + as a small menu (click outside, Escape or scrolling closes it without closing the studio). */
 function AddMenu({ label, items }) {
-    const [at, setAt] = useState(null); // where the open menu sits in the studio; null = closed
-    const ref = useRef(null);
-    const open = at !== null;
-    const toggle = () => {
-        if (open) return setAt(null);
-        // The tree scrolls, so a menu inside it would be clipped at its edge. The menu is placed in the studio instead:
-        // fixed-position, and the studio's backdrop-filter makes the studio its containing block.
-        const b = ref.current.getBoundingClientRect();
-        const s = ref.current.closest('.cs-studio').getBoundingClientRect();
-        return setAt({ top: b.bottom - s.top + 4, left: b.left - s.left });
-    };
-    useEffect(() => {
-        if (!open) return undefined;
-        const close = () => setAt(null);
-        const outside = e => { if (!ref.current?.contains(e.target)) close(); };
-        const escape = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-        document.addEventListener('mousedown', outside, true);
-        document.addEventListener('keydown', escape, true);
-        document.addEventListener('scroll', close, true);
-        window.addEventListener('resize', close);
-        return () => {
-            document.removeEventListener('mousedown', outside, true);
-            document.removeEventListener('keydown', escape, true);
-            document.removeEventListener('scroll', close, true);
-            window.removeEventListener('resize', close);
-        };
-    }, [open]);
-    return html`<div class="cs-addmenu" ref=${ref}>
-        <${Button} small icon="plus" title=${label} ariaPressed=${open} onClick=${toggle} />
-        ${open && html`<div class="cs-projsw-menu cs-addmenu-menu" role="menu" aria-label=${label} style=${`top:${at.top}px;left:${at.left}px`}>
-            ${items.map(i => html`<button role="menuitem" class="cs-projsw-item cs-menu-action" key=${i.label} onClick=${() => { setAt(null); i.run(); }}>
-                <span><${Icon} name=${i.icon} /> ${i.label}</span>${i.hint && html`<small>${i.hint}</small>`}
-            </button>`)}
-        </div>`}
-    </div>`;
+    return html`<${Flyout} label=${label} icon="plus" trigger=${html`<span class="cs-visually-hidden">${label}</span>`} menuClass="cs-addmenu-menu">
+        ${items.map(i => html`<button class="cs-projsw-item cs-menu-action" key=${i.label} onClick=${i.run}>
+            <span><${Icon} name=${i.icon} /> ${i.label}</span>${i.hint && html`<small>${i.hint}</small>`}
+        </button>`)}
+    <//>`;
 }
 
 function treeBadge(type, a) {

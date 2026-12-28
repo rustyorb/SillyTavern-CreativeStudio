@@ -4,7 +4,9 @@
 
 import { clone, uid, stableStringify, hashString } from './bytes.js';
 import { emptyCardV3 } from './card.js';
+import { emptyLibrary } from './creative.js';
 import { embeddedPath } from './charx.js';
+import { openingEntries, normalizeOpeningCard, reconcileOpeningCards, decorateOpeningCard, clearOpeningMedia } from './opening-illustrations.js';
 import { getPath, setPath, jsonDiff } from './diff.js';
 
 export const PROJECT_SCHEMA = 'st-creative-studio/project';
@@ -46,6 +48,10 @@ export function createProject(name = 'Untitled project') {
         media: [],
         playtests: [],
         proposals: [],
+        adjustmentChats: {},
+        creative: emptyLibrary(),
+        creativeReviews: [],
+        creativeEvidence: {},
         history: [],
         liveBackups: [],
         regexFixtures: [],
@@ -62,6 +68,40 @@ export function migrateProject(doc) {
     for (const k of Object.keys(base)) if (p[k] === undefined) p[k] = base[k];
     if (p.version > PROJECT_VERSION) p._newerVersionWarning = `Saved by a newer studio (v${p.version}); unknown data is preserved but may not be editable.`;
     return p;
+}
+
+export function adjustmentChat(p, id) {
+    const chats = p.adjustmentChats;
+    if (!chats || typeof chats !== 'object' || Array.isArray(chats) || !Object.hasOwn(chats, id)) return null;
+    const chat = chats[id];
+    if (chat?.projectId !== p.id || chat.characterId !== id || !Array.isArray(chat.turns)
+        || !chat.turns.every(t => ['user', 'assistant', 'decision'].includes(t?.role) && typeof t.text === 'string')) return null;
+    const draft = chat.preview;
+    if (draft !== null && (draft?.projectId !== p.id || draft.characterId !== id || typeof draft.request !== 'string'
+        || !['edit', 'move'].includes(draft.mode) || !Array.isArray(draft.changes) || !draft.changes.length
+        || !draft.changes.every(c => typeof c?.target === 'string' && Object.hasOwn(c, 'before') && Object.hasOwn(c, 'after')))) return null;
+    return chat;
+}
+
+// Only whole-project restoration can transfer a conversation to another project ID.
+export function ownedAdjustmentChats(p, projectId = p.id) {
+    const chats = [];
+    for (const id of Object.keys(p.adjustmentChats ?? {})) {
+        const chat = adjustmentChat(p, id);
+        if (!id || !chat || p.characters.filter(c => c.id === id).length !== 1) continue;
+        chats.push([id, { ...chat, projectId, preview: chat.preview && { ...chat.preview, projectId } }]);
+    }
+    return Object.fromEntries(chats);
+}
+
+export function pendingAdjustment(p, id) {
+    return adjustmentChat(p, id)?.preview ?? null;
+}
+
+export function withAdjustment(p, id, turns, preview) {
+    const previous = adjustmentChat(p, id)?.turns ?? [];
+    const chat = { projectId: p.id, characterId: id, turns: [...previous, ...turns], preview };
+    return { ...p, modified: now(), adjustmentChats: { ...p.adjustmentChats, [id]: chat } };
 }
 
 /** Find an artifact anywhere in a project. */
@@ -89,6 +129,7 @@ export function upsertArtifact(project, type, artifact, historyEntry) {
     if (!COLLECTIONS[type]) throw new Error(`Unknown artifact type ${type}`);
     const list = project[type];
     const idx = list.findIndex(a => a.id === artifact.id);
+    if(type==='characters'&&artifact.card)artifact={...artifact,card:normalizeOpeningCard(idx>=0?reconcileOpeningCards(list[idx].card,artifact.card):artifact.card)};
     const next = idx >= 0 ? list.map(a => (a.id === artifact.id ? artifact : a)) : [...list, artifact];
     let p = { ...project, [type]: next, modified: now() };
     if (historyEntry) p = logHistory(p, { target: { type, id: artifact.id }, ...historyEntry });
@@ -121,7 +162,7 @@ export function setSprite(project, characterId, label, mediaId, meta = {}) {
 
 /** The pictures a character shows: its avatar, gallery, sprite slots and CHARX asset files. */
 function mediaIdsUsedBy(c) {
-    return [c.avatarMediaId, ...(c.links?.media ?? []), ...Object.values(c.sprites ?? {}), ...Object.values(c.assetFiles ?? {})].filter(Boolean);
+    return [c.avatarMediaId, ...(c.links?.media ?? []), ...Object.values(c.sprites ?? {}), ...Object.values(c.assetFiles ?? {}), ...Object.values(openingEntries(c.card)).map(e=>e.mediaId)].filter(Boolean);
 }
 
 /**
@@ -136,6 +177,7 @@ export function mediaUsage(project, mediaId) {
         else if ((c.links?.media ?? []).includes(mediaId)) out.push({ ...who, how: 'gallery' });
         for (const [label, id] of Object.entries(c.sprites ?? {})) if (id === mediaId) out.push({ ...who, how: 'sprite', label });
         for (const [path, id] of Object.entries(c.assetFiles ?? {})) if (id === mediaId) out.push({ ...who, how: 'asset', path });
+        for (const [key, entry] of Object.entries(openingEntries(c.card))) if(entry.mediaId===mediaId)out.push({...who,how:'opening',label:key});
     }
     return out;
 }
@@ -151,7 +193,7 @@ export function unusedMedia(project) {
  * the card's own asset entries for those files (a stale icon entry would keep a CHARX export from using the avatar).
  */
 function withoutMedia(c, gone) {
-    let next = c;
+    let next = {...c,card:clearOpeningMedia(c.card,gone)};
     if (gone.has(c.avatarMediaId)) next = { ...next, avatarMediaId: '', portraitAutoLoadBlocked: true };
     const gallery = c.links?.media;
     if (gallery?.some(id => gone.has(id))) next = { ...next, links: { ...next.links, media: gallery.filter(id => !gone.has(id)) } };
@@ -213,6 +255,25 @@ export function isUntouchedBlank(c, project = null) {
     return !JSON.stringify(rest).includes(c.id) && !characters.some(x => x.id !== c.id && JSON.stringify(x).includes(c.id));
 }
 
+export const newLorebookArtifact = name => ({ id: uid('lb'), name, data: { entries: {} }, origin: { kind: 'new' } });
+
+// Only new creations use the project picker. Existing cards never inherit another card’s answers.
+export function authoringFor(ch, map, project) {
+    const id = ch?.authoring?.id || (!ch && project?.lastAuthoringId) || (map.has('profile:legacy') ? 'profile:legacy'
+        : ch?.kind === 'scenario' ? 'profile:studio-gm' : 'profile:studio-general');
+    return { ...ch?.authoring?.byProfile?.[id], id };
+}
+
+export function assigned(ch, { id, values = {}, manual = {} }) {
+    return { ...ch, authoring:{ id, byProfile:{ ...ch.authoring?.byProfile, [id]:{ values, manual } } } };
+}
+
+export function setAuthoring(project, characterId, assignment) {
+    const ch = findArtifact(project,'characters',characterId);
+    if (!ch) throw new Error('Character no longer available.');
+    return editArtifactField(project,'characters',characterId,'authoring',assigned(ch,assignment).authoring,{summary:'Character profile'});
+}
+
 /** New character artifact wrapper. */
 export function newCharacter(name = 'New character', card = null, extras = {}) {
     return {
@@ -225,6 +286,29 @@ export function newCharacter(name = 'New character', card = null, extras = {}) {
         links: { lorebooks: [], presets: [], regexScripts: [], qrSets: [], media: [], connectionProfiles: [] },
         ...extras,
     };
+}
+
+// Missing means a legacy import; an empty string explicitly disconnects even that original card.
+export function linkedStAvatar(ch) {
+    return ch.stAvatar ?? (ch.origin?.kind === 'st' ? ch.origin.avatar : undefined);
+}
+
+export function assertStTarget(project, projectId, ch, avatar = linkedStAvatar(ch)) {
+    const current = findArtifact(project, 'characters', ch.id);
+    if (project.id !== projectId || !current || linkedStAvatar(current) !== linkedStAvatar(ch)) {
+        throw new Error('The project or character link changed. Check the link in Export & use before continuing.');
+    }
+    if (avatar && project.characters.some(c => c.id !== ch.id && linkedStAvatar(c) === avatar)) {
+        throw new Error(`${avatar} is already linked to another character in this project. Unlink one draft in Export & use first.`);
+    }
+    return current;
+}
+
+export function setStAvatar(project, projectId, ch, avatar) {
+    assertStTarget(project, projectId, ch, avatar);
+    return editArtifactField(project, 'characters', ch.id, 'stAvatar', avatar, {
+        summary: avatar ? `Linked to ${avatar}` : `Unlinked from ${linkedStAvatar(ch)}`,
+    });
 }
 
 /** Update a field of an artifact by path with provenance. */
@@ -342,7 +426,9 @@ export function makeSnapshot(project, label = '', kind = 'manual') {
 
 /** Restore a snapshot, recording the restore in history (history itself is kept, not rolled back). */
 export function restoreSnapshot(current, snapshot) {
-    const restored = clone(snapshot.project);
+    const restored = migrateProject(snapshot.project);
+    if (restored.id !== current.id) throw Error('Snapshot belongs to another project');
+    restored.creativeReviews = current.creativeReviews ?? [];
     restored.history = current.history;
     restored.proposals = current.proposals;
     return logHistory({ ...restored, modified: now() }, { action: 'restore', summary: `Restored snapshot "${snapshot.label || snapshot.time}"` });
@@ -402,11 +488,18 @@ export function stWorldName(lb) {
  * so the first lorebook linked in the project becomes that link, unless the card already names one.
  */
 export function cardForSt(project, ch, nameOf = stWorldName) {
-    if (ch?.card?.data?.extensions?.world) return ch.card;
+    const decorated=decorateOpeningCard(ch.card,entry=>{
+        if(entry.missing)throw new Error('Opening illustration is missing. Import its CHARX file, replace it or remove it before applying the card.');
+        const media=entry.mediaId?findArtifact(project,'media',entry.mediaId):null;
+        if(entry.mediaId&&!media)throw new Error('Opening illustration media is missing. Restore or remove the illustration before applying the card.');
+        return media?.url??entry.url;
+    });
+    for(const [key,entry] of Object.entries(openingEntries(decorated)))decorated.data.extensions.creative_studio.openingIllustrations.entries[key]={...entry,staleReference:!!entry.staleReference||!!entry.referenceMediaId&&entry.referenceMediaId!==ch.avatarMediaId};
+    if (decorated?.data?.extensions?.world) return decorated;
     const lb = (ch?.links?.lorebooks ?? []).map(id => findArtifact(project, 'lorebooks', id)).find(Boolean);
     const name = lb ? nameOf(lb) : '';
-    if (!name) return ch.card;
-    const card = clone(ch.card);
+    if (!name) return decorated;
+    const card = clone(decorated);
     card.data.extensions = { ...(card.data.extensions ?? {}), world: name };
     return card;
 }

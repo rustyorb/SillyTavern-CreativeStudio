@@ -33,3 +33,15 @@ test('dialogue cleanup preserves mixed message structures for both speakers', ()
 {{user}}: *I slide the letter underneath.*`;
     assert.equal(tidyExamples(varied, 'Mira'), varied);
 });
+
+import { registry } from '../src/ai/authoring-library.js';
+import { resolveAuthoring } from '../src/ai/authoring-context.js';
+test('independent dialogue is structural only; locks and voice still win',()=>{
+    const d={id:'profile:independent',name:'Blank',version:1,general:'',modules:[]};
+    const writer=resolveAuthoring(registry([d]),d,'mature');
+    const req=buildTask('character.rewrite-field',{writer,field:'mes_example',voiceDirection:'Odd voice',lockedFacts:{name:'Mira'}});
+    assert.match(req.system,/<START>.*\{\{char\}\}:/);
+    assert.match(req.system,/Odd voice/);
+    assert.match(req.user,/Mira/);
+    assert.doesNotMatch(req.system,/vary the amount|stock phrases|rhythm/);
+});

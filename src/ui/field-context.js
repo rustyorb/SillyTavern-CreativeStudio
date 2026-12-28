@@ -17,12 +17,15 @@ export function characterContext({ store, project, ch, field }) {
         args: () => {
             const current = store.get().id === project.id && findArtifact(store.get(), 'characters', ch.id);
             if (!current) throw new Error('This character is no longer open in this project.');
-            return { card: current.card, field, contextFields: selectedContextFields(current, field),
+            const contextFields=selectedContextFields(current,field);
+            return { characterId:current.id, card: current.card, field, contextFields,
+                cardOnly:!!current.edition && contextFields.length!==fields.length,
                 minimumWords: current.remix?.minimums?.[field] ?? 0, lockedFacts: current.remix?.locks ?? {},
                 voiceDirection: ['first_mes', 'mes_example', 'alternate_greetings', 'group_only_greetings'].includes(field) ? current.voiceDirection ?? '' : '' };
         },
         panel: html`<fieldset class="cs-field-context">
             <legend>Use earlier fields</legend>
+            ${ch.edition&&html`<small>Editing uses this card. Unchecking a field also excludes the private plan and edition.</small>`}
             ${fields.length ? html`<div class="cs-context-options">${fields.map(([key, label]) => html`<label key=${key} class="cs-toggle">
                 <input type="checkbox" checked=${selected.includes(key)} onChange=${e => toggle(key, e.currentTarget.checked)} />
                 <span>${label}${!contextValue(ch.card.data[key]).trim() && html`<small class="cs-muted"> (empty)</small>`}</span>

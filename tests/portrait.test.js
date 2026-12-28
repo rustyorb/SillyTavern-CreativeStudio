@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, newCharacter, removeMedia, removeCharacter, editArtifactField } from '../src/core/project.js';
-import { createStore } from '../src/ui/store.js';
-import { ensureCharacterPortrait, sameImportedCharacter } from '../src/ui/portrait.js';
+import { createStore } from '../src/core/store.js';
+import { ensureCharacterPortrait, sameImportedCharacter } from '../src/st/portrait.js';
 
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 const image = { id: 'portrait', kind: 'image', role: 'avatar', url: '/portrait.png' };
@@ -28,6 +28,21 @@ function fixture() {
     const load = options => ensureCharacterPortrait(store, env, project.id, character.id, { source, ...options });
     return { project, character, store, source, env, fetched, saved, load };
 }
+
+test('changing or clearing a link never fills an empty portrait or revives an old request', async () => {
+    const f = fixture();
+    f.character.topLevelExtras = { avatar: 'old.png' };
+    const link = avatar => f.store.update(p => editArtifactField(p, 'characters', f.character.id, 'stAvatar', avatar));
+    const pending = f.load();
+    link('new.png');
+    assert.equal(await pending, null);
+    assert.equal(await f.load(), null);
+    link('');
+    assert.equal(await f.load(), null);
+    assert.deepEqual(f.fetched, []);
+    assert.equal(f.store.get().characters[0].avatarMediaId, '');
+    assert.deepEqual(f.store.get().media, []);
+});
 
 test('legacy imported Seraphina automatically gets her actual PNG, without changing card text', async () => {
     const f = fixture();

@@ -232,3 +232,22 @@ test('detectImportKind: a damaged PNG goes to the card importer (which explains)
     assert.equal(detectImportKind(enc({ name: 'Eldoria', description: 'A world', entries: { 0: { key: ['x'] } } }), 'world.json'), 'unknown');
     assert.equal(detectImportKind(enc({ data: { name: 'Nia', description: 'd' } }), 'nia.json'), 'card');
 });
+
+test('portable PNG contains only the approved writing, never the pending preview', async () => {
+    const { createProject, newCharacter, withAdjustment } = await import('../src/core/project.js');
+    const { captureAdjustment, reviseAdjustment, applyAdjustment } = await import('../src/core/character-adjustment.js');
+    const p = createProject(), c = newCharacter('Kit');
+    p.characters.push(c);
+    const draft = reviseAdjustment(captureAdjustment(p, c.id, 'Private request'), {
+        reply: 'Review', mode: 'edit', edits: [{ target: 'first_mes', text: 'New opening' }],
+    });
+    const saved = withAdjustment(p, c.id, [{ role: 'user', text: 'Private request' }], draft);
+    for (const project of [saved, applyAdjustment(saved, c.id, draft)]) {
+        const png = exportCard('png-v3', project.characters[0]);
+        const { chara, ccv3 } = readCardChunks(png.bytes);
+        for (const chunk of [chara, ccv3]) {
+            assert.doesNotMatch(chunk, /Private request|adjustmentChats|preview/);
+            assert.equal(JSON.parse(chunk).data.first_mes, project === saved ? '' : 'New opening');
+        }
+    }
+});

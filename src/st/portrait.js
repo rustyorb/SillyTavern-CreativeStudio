@@ -1,8 +1,8 @@
 // Recover a character's existing portrait without generating a new face or changing its card text.
-import { findArtifact, upsertArtifact } from '../core/project.js';
+import { findArtifact, upsertArtifact, linkedStAvatar } from '../core/project.js';
 import { embeddedPath } from '../core/charx.js';
 import { isPng } from '../core/png.js';
-import { listStCharacters, getStCharacter, exportStCharacterPng } from '../st/live.js';
+import { listStCharacters, getStCharacter, exportStCharacterPng } from './live.js';
 import { saveMedia } from './media.js';
 
 const requests = new WeakMap();
@@ -32,8 +32,9 @@ function linkedPortrait(project, character) {
 }
 
 async function portraitSource(character, source) {
-    const explicit = filename(character.origin?.kind === 'st' && character.origin.avatar) || filename(character.stAvatar)
-        || filename(character.portraitSource?.avatar) || filename(character.topLevelExtras?.avatar);
+    // Choosing an update target isn't permission to import its portrait.
+    if (character.stAvatar !== undefined) return '';
+    const explicit = filename(linkedStAvatar(character)) || filename(character.portraitSource?.avatar) || filename(character.topLevelExtras?.avatar);
     if (explicit) return explicit;
     if (character.origin?.kind !== 'import') return '';
     const name = character.topLevelExtras?.name ?? character.card.data.name;
@@ -47,13 +48,13 @@ async function portraitSource(character, source) {
 }
 
 /**
- * One automatic attempt per character per store session (including after Undo), shared by both Pictures views.
+ * One automatic attempt per character and link per store session (including after Undo), shared by both Pictures views.
  * Explicit Retry can try again. A deliberate picture deletion blocks automatic restoration across reloads.
  */
 export function ensureCharacterPortrait(store, env, projectId, characterId, { retry = false, source = live } = {}) {
     let attempts = requests.get(store);
     if (!attempts) requests.set(store, attempts = new Map());
-    const key = `${projectId}/${characterId}`;
+    const key = `${projectId}/${characterId}/${findArtifact(store.get(), 'characters', characterId)?.stAvatar ?? 'legacy'}`;
     const previous = attempts.get(key);
     if (previous && (previous.pending || !retry)) return previous.promise;
     const request = { pending: true, invalidated: false };
@@ -75,7 +76,7 @@ async function recoverPortrait(store, env, projectId, characterId, source, inval
     if (existing) return existing;
     let cancelled = false;
     const eligible = p => p.id === projectId && p.characters.some(c => c.id === characterId
-        && c.avatarMediaId === character.avatarMediaId && !c.portraitAutoLoadBlocked);
+        && c.stAvatar === character.stAvatar && c.avatarMediaId === character.avatarMediaId && !c.portraitAutoLoadBlocked);
     // Remember intervening deletion/project changes even if the user returns before the request finishes.
     const unsubscribe = store.subscribe(p => { if (!eligible(p)) { cancelled = true; invalidate(); } });
     try {

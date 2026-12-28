@@ -1,6 +1,7 @@
 // Ctrl+K command palette: jump to any workshop or artifact, or run a common action.
 import { html, useState, useEffect, useRef, useMemo, Icon, cx } from './kit.js';
 import { artifactName } from '../core/project.js';
+import { inventory } from '../core/creative-review.js';
 
 const TYPE_META = {
     characters: { icon: 'user', label: 'Character' },
@@ -33,11 +34,15 @@ export function Palette({ project, areas, onClose, onPick }) {
     const [q, setQ] = useState('');
     const [idx, setIdx] = useState(0);
     const input = useRef(null);
-    useEffect(() => { input.current?.focus(); }, []);
+    useEffect(() => {
+        const opener = document.activeElement;
+        input.current?.focus();
+        return () => (opener?.isConnected ? opener : document.querySelector('.cs-projsw-btn'))?.focus();
+    }, []);
     const items = useMemo(() => {
         const all = [
-            ...areas.map(a => ({ kind: 'area', id: a.id, icon: a.icon, title: a.label, sub: `Workshop · Alt+${a.key}` })),
-            ...Object.entries(TYPE_META).flatMap(([type, m]) => project[type].map(a => ({ kind: 'artifact', type, id: a.id, icon: m.icon, title: artifactName(type, a), sub: m.label }))),
+            ...areas.map(a => ({ kind: 'area', id: a.id, icon: a.icon, title: a.label, sub: a.id === 'project' ? 'Generate with AI · Project checks · Alt+1' : a.key ? `Workshop · Alt+${a.key}` : 'Advanced workshop' })),
+            ...Object.entries(TYPE_META).flatMap(([type, m]) => project[type].map(a => ({ kind: 'artifact', type, id: a.id, icon: m.icon, title: artifactName(type, a), sub: type === 'characters' ? 'Character · Pictures · World · Export & use' : m.label }))),
             { kind: 'action', id: 'import-card', icon: 'file-import', title: 'Import a character card…', sub: 'PNG, CHARX or JSON' },
             { kind: 'action', id: 'pull', icon: 'user-plus', title: 'Bring in a SillyTavern character…', sub: 'with its lorebook and sprites' },
             { kind: 'action', id: 'prompts', icon: 'scroll', title: 'AI instructions & content level…', sub: 'edit what the AI is told' },
@@ -45,7 +50,7 @@ export function Palette({ project, areas, onClose, onPick }) {
             { kind: 'action', id: 'redo', icon: 'rotate-right', title: 'Redo', sub: 'Ctrl+Y' },
             { kind: 'action', id: 'save', icon: 'floppy-disk', title: 'Save now', sub: 'Ctrl+S' },
             { kind: 'action', id: 'snapshot', icon: 'camera', title: 'Take snapshot', sub: 'Inspector → Snapshots' },
-            { kind: 'action', id: 'proposals', icon: 'wand-magic-sparkles', title: 'Review AI proposals', sub: `${project.proposals.filter(p => p.status === 'pending').length} pending` },
+            { kind: 'action', id: 'proposals', icon: 'wand-magic-sparkles', title: 'Review decisions', sub: `${inventory(project).total} pending` },
             { kind: 'action', id: 'inspector', icon: 'table-columns', title: 'Toggle inspector', sub: 'Alt+I' },
         ];
         if (!q.trim()) return all.slice(0, 60);

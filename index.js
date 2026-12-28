@@ -1,5 +1,7 @@
 // Creative Studio — SillyTavern UI extension entry point.
 // Keeps startup cheap: registers the launcher and lazily imports the workbench on first open.
+import { addSceneMenuItem } from './src/ui/more-menu.js';
+import { captureChatTarget } from './src/st/chat-scene-target.js';
 
 const EXT_ID = 'creative-studio';
 const ROOT_ID = 'cs-root';
@@ -37,6 +39,22 @@ function toggleStudio() {
     const root = document.getElementById(ROOT_ID);
     if (root?.classList.contains('cs-open')) closeStudio();
     else openStudio();
+}
+
+/** Chat-only illustration. Never mount or navigate Studio from this action. */
+function addSceneShortcut() {
+    addSceneMenuItem({ onDebug: async () => (await import('./src/ui/scene-debug.js')).openSceneDebug(), getProblem: () => {
+        try { captureChatTarget(); return ''; } catch (error) { return error.message; }
+    }, onRun: async () => {
+        const target = captureChatTarget(); // Bind message/chat/swipe before lazy loading.
+        const { illustrateChatMessage } = await import('./src/st/chat-scene.js');
+        const result = await illustrateChatMessage({ target, onStatus(text, kind) {
+            if (kind === 'warning') globalThis.toastr?.warning?.(text, 'Creative Studio');
+            if (kind === 'progress') globalThis.toastr?.info?.(text, 'Creative Studio', { timeOut: 2500 });
+        } });
+        globalThis.toastr?.success?.('Scene image attached to the latest character message.', 'Creative Studio');
+        return result;
+    } });
 }
 
 /**
@@ -141,11 +159,13 @@ document.addEventListener('keydown', e => {
 
 addLauncher();
 addCharacterButton();
+addSceneShortcut();
 registerCommand();
 // In case the top bar or the character panel is not built yet when the extension loads.
 globalThis.SillyTavern?.getContext?.().eventSource?.on?.('app_ready', () => {
     addLauncher();
     addCharacterButton();
+    addSceneShortcut();
 });
 
 globalThis.CreativeStudio = { open: openStudio, close: closeStudio, id: EXT_ID };

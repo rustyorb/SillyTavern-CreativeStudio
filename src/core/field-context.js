@@ -29,6 +29,13 @@ export function contextValue(value) {
     return Array.isArray(value) ? value.join('\n\n') : String(value ?? '');
 }
 
+/** Only populated card fields can be offered or sent by Pictures → Help write prompt. */
+export function picturePromptFields(card) {
+    return [...CHARACTER_FIELD_ORDER, ['nickname', 'Nickname'], ['tags', 'Tags']]
+        .map(([key, label]) => [key, label, contextValue(card?.data?.[key]).trim()])
+        .filter(([, , value]) => value);
+}
+
 /** Full selected values only: no digest, hidden later fields, or implicit name/nickname. */
 export function fieldContextText(card, field, selected) {
     const fields = precedingFields(field).filter(([key]) => selected === undefined || (Array.isArray(selected) && selected.includes(key)));

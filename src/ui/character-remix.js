@@ -1,4 +1,5 @@
 import { html, useState, useRef, useEffect, Button, Modal, Select, NumberInput, TextInput, TextArea, Section, Badge } from './kit.js';
+import { useWriter } from './authoring.js';
 import { useAiTask, AiStatus, CreationRoute } from './ai.js';
 import { REMIX_FIELDS, DEFAULT_MINIMUMS, sourceFacts, resolveLocks, normalizeMinimums, minimumReport, lockedFactsText } from '../core/remix.js';
 import { generateRemix, saveRemix } from '../ai/remix.js';
@@ -38,6 +39,7 @@ function RemixForm({ store, env, project, select, onClose }) {
     const [error, setError] = useState('');
     const controller = useRef(null);
     const ai = useAiTask(store);
+    const writer = useWriter(store,project);
     useEffect(() => () => { controller.current?.abort(); ai.cancel(); }, []);
     const sources = ids.map(id => project.characters.find(c => c.id === id));
     const setSource = (i, id) => {
@@ -62,7 +64,7 @@ function RemixForm({ store, env, project, select, onClose }) {
         controller.current = ac;
         setBusy(true); setError('');
         try {
-            const result = await generateRemix({ sources, options: { ...rules, minimums, direction }, signal: ac.signal, onStatus: setStatus,
+            const result = await generateRemix({ sources, assignment:writer.assignment, role:writer.map.get(writer.assignment.id)?.role, options: { ...rules, minimums, direction }, signal: ac.signal, onStatus: setStatus,
                 runTask: async (task, args) => {
                     const r = await ai.run(task, args);
                     if (!r) throw new Error('The writing request failed. See the model error below.');
@@ -82,6 +84,7 @@ function RemixForm({ store, env, project, select, onClose }) {
         <p class="cs-page-intro">Turn two characters into inspiration for someone new. One click creates a full card; your originals stay in the library.</p>
         <${CreationRoute} store=${store} project=${project} />
         <fieldset class="cs-remix-controls" disabled=${busy}>
+            ${writer.picker}
             <h4>1. Choose your inspiration</h4>
             <div class="cs-remix-sources">${[0, 1].map(i => {
                 const c = sources[i];

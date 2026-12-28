@@ -51,14 +51,14 @@ export function PromptSettings({ store, env, project, onClose }) {
                     <span class="cs-content-level-text"><strong>${c.label}</strong><span class="cs-muted cs-small">${c.hint}</span></span>
                 </button>`)}
             </div>
-            <div class="cs-muted cs-small">Goes into every writing task and every picture in this project. The generator's rating dial sets it too. For mature and adult projects the studio always adds: “${ADULTS_ONLY}”</div>
+            <div class="cs-muted cs-small">Goes into every writing task and every picture in this project. Character profiles can narrow this limit, never raise it. For mature and adult projects the studio always adds: “${ADULTS_ONLY}”</div>
         </section>
         <div class="cs-row">
             <input class="text_pole" style="flex:1" placeholder="Search instructions…" value=${filter} onInput=${e => setFilter(e.currentTarget.value)} aria-label="Search instructions" />
             ${edited > 0 && html`<${Badge} kind="accent">${edited} edited</${Badge}>`}
             <${Button} small icon="rotate-left" label="Reset all" onClick=${resetAll} disabled=${!edited} />
         </div>
-        <div class="cs-muted cs-small">These are the instructions the AI gets before your card, lore and request. Edit one to change how the studio writes; the studio fills in the rest.</div>
+        <div class="cs-muted cs-small">Use Character Profiles for new character writing. These instructions still apply to other tools and older runs. Reset does not erase your profiles.</div>
         ${groups.map(g => html`<div key=${g} class="cs-prompt-group">
             <div class="cs-prompt-group-head">${g}</div>
             ${shown.filter(i => i.group === g).map(i => {

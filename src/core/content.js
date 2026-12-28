@@ -31,3 +31,8 @@ export function contentOf(project) {
 export function imageRating(content = DEFAULT_CONTENT) {
     return { sfw: 'SFW', mature: 'mature', adult: 'unrestricted' }[content] ?? 'SFW';
 }
+
+export function authoringContent(level, rating) {
+    if (rating === 'adult' && level !== 'adult') throw new Error('This profile requires Adult. Choose another profile or change the project content level separately.');
+    return rating === 'sfw' ? 'sfw' : level;
+}

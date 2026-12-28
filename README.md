@@ -12,6 +12,12 @@ and the chosen portrait carried into card exports. Expression previews no longer
 set editable word minimums per field, and generate dialogue with varied speech, action and narration.
 **[Start here: the short guide](docs/QUICKSTART.md).** Advanced tools remain available when you need them.
 
+**New in 1.4.0: reusable opening illustrations.** Open a character → **Openings** to generate, replace or remove an image for the first message or any alternate greeting, without a live chat. Apply the card to show it in future openings; export **CHARX** to bundle the image files. [How it works and portability limits](#persistent-opening-illustrations).
+
+**This fork also adds one-click NanoGPT scene illustration.** In the chat **More menu** (beside Regenerate/Continue), choose **Illustrate current scene**. It reuses or creates the character's project **in the background**, generates from the portrait and current scene, and attaches the image to the **latest visible character message**—without opening Studio or creating a new chat message. The action is disabled if that reply already contains an image. The separate Pictures button still generates gallery-only previews. [Setup and limitations](#nanogpt-scene-illustration).
+
+Based on [rustyorb's Creative Studio](https://github.com/rustyorb/SillyTavern-CreativeStudio), under the same AGPL-3.0 license. Install this fork **instead of**, not alongside, another Creative Studio copy.
+
 <sub>Feature screenshots show earlier releases. Follow the <a href="#-start-here">current navigation guide</a> below.</sub>
 
 A SillyTavern extension for importing, writing and improving characters, with optional AI help.
@@ -23,7 +29,7 @@ You choose how much to build and what to change.
 
 [![SillyTavern 1.19+](https://img.shields.io/badge/SillyTavern-1.19%2B-e7b46a?style=for-the-badge&labelColor=1b1612)](https://github.com/SillyTavern/SillyTavern)
 [![No build step](https://img.shields.io/badge/install-paste%20one%20URL-5fe0cc?style=for-the-badge&labelColor=1b1612)](#-install-in-thirty-seconds)
-[![Tests](https://img.shields.io/badge/tests-220%20passing-58b56b?style=for-the-badge&labelColor=1b1612)](#-for-tinkerers)
+[![Tests](https://img.shields.io/badge/tests-node%3Atest-58b56b?style=for-the-badge&labelColor=1b1612)](docs/TESTING-SCENES.md)
 [![License AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-d6be96?style=for-the-badge&labelColor=1b1612)](LICENSE)
 
 **[Install](#-install-in-thirty-seconds)** &nbsp;·&nbsp;
@@ -70,7 +76,7 @@ You need **SillyTavern 1.19.0 or newer**. No server plugin, no build step, no `n
 2. Click **Install extension** and paste this URL:
 
    ```
-   https://github.com/rustyorb/SillyTavern-CreativeStudio
+   https://github.com/SirEdvin/SillyTavern-CreativeStudio
    ```
 
 3. Pick *Install just for me* or *for all users*. SillyTavern downloads it and reloads.
@@ -89,13 +95,19 @@ SillyTavern connection or choose one in **AI setup** (see [Which AI?](#-which-ai
 
 ```bash
 cd SillyTavern/data/default-user/extensions
-git clone https://github.com/rustyorb/SillyTavern-CreativeStudio
+git clone https://github.com/SirEdvin/SillyTavern-CreativeStudio
 ```
 
 Use `public/scripts/extensions/third-party/` instead to install it for every user. Then reload SillyTavern.
 </details>
 
 <div align="center"><img src="docs/assets/divider.svg" width="520" alt="" /></div>
+
+## What’s new in 1.15.0
+
+Since 1.13.2, **Character Profiles** let you choose how Studio plans and writes a card. The **Creative Library** lets you choose who the character is. Keep reusable details in one project or share them across projects in your account. Review changes to shared material before adopting them.
+
+Start with a card and review its source passages, or build an identity by hand. Save a new interpretation without changing the original, then generate a separate playable draft when you’re ready. Share native cards and their linked World Info, not the private project backup. [Read about editions and backup safety](#creative-library).
 
 ## ✦ Start here
 
@@ -107,22 +119,35 @@ details when you need them, then use **Export & use** to download a card or send
 |---|---|
 | Import a PNG, CHARX or JSON card | **Home → Import a card**, or drop the file into the studio |
 | Improve a character already in SillyTavern | **Home → From SillyTavern**, or the feather in ST's character panel |
+| Retry a failed generation step | **Home → Generate with AI → Retry** beside the failed step. Review issues under **Home → Project checks**. |
 | Generate from an idea | **Home → Generate with AI**; choose **Character & openings**, **Character & world**, or **Complete toolkit** |
+| Change which SillyTavern card a draft updates | **Export & use → Change linked character…**. Search by name, filename or tag. **Unlink character** keeps the draft independent. |
 | Create someone new from two existing characters | **Characters → Remix two characters**; choose two imported cards, set optional locks and word minimums, then **Generate new character** |
+| Create a character from a picture | In **Creation model**, choose **Main connection** (Chat Completion) or a saved Chat Completion profile with a vision-capable writing model. **Characters → From picture…** sends a resized, metadata-free copy to that model for a name and description. The original becomes the avatar and appearance reference. This reads a picture; it does not use your image generator. |
 | Write or revise a field with AI | **Ask AI** beside the field; enter your direction, check which earlier fields to include, and choose **Add to it**, **Rewrite**, or **3 takes** |
+| Revise a character and its lore together | Open **Adjust with AI** on the character. Ask a question or describe a change. Review the card and linked lorebook together, then choose **Apply changes** or **Discard**, even in hands-free mode. One **Undo** reverses the whole edit. Publishing to SillyTavern is separate. |
 | Set an accent or speech quirk | **Voice → Voice direction — highest priority**. This steers AI-written dialogue and openings ahead of other voice/style clues. |
 | Check or adjust a remix's length | Open the new character → **Remix · word counts**. Actual counts update as you edit; short fields are marked **Below minimum**. |
 | Upload a portrait or generate pictures | Open a character → **Pictures**. Write a **Picture prompt** (or use **Help write prompt**) and press **Generate picture**. **Upload portrait…** adds an existing image. |
+| Choose what the AI reads for a picture prompt | **Pictures → Help write prompt** starts with only **Name** and **Description** checked. Select any populated fields to send in full, optionally include the current draft as style guidance, then press **Write prompt**. |
+| Choose how a picture looks | In **Pictures** or **Help write prompt**, choose an **Art style** such as Anime, Gothic fantasy anime, Cartoon or Photograph. Edit the **Style prompt** or write your own. The style stays with this character’s draft and applies to new pictures, reference edits and **Generate all saved prompts**. Choose **No preset** to clear it. |
 | Make expression sprites | **Pictures → Expressions — same character, different moods**. Check the reference portrait, choose a face adapter, then **Generate one expression** before making a set. Needs ComfyUI and adapter models. |
 | Set up an image generator | **AI setup → Images**; select ComfyUI or SillyTavern Image Generation |
+| Keep poses and contact consistent across illustrations | Use **Illustrate current scene** in Pictures or chat More. Both remember this chat in your browser; changing the crop doesn’t move anyone. |
+| Check why a scene failed | **Chat → More → Scene debug** shows saved facts and up to five recent illustration attempts for this chat in this tab, including after reload. **Copy report** includes model IDs, stages and available token and reasoning details, not chat, prompts, replies, pictures or scene facts. **Clear history** leaves the scene intact. Opening the panel makes no model requests. |
+| Illustrate the current conversation from the character's portrait | **AI setup → Images → NanoGPT**, then the linked character's **Pictures → Illustrate current scene** |
 | Browse or clean up project images | **Pictures → Project picture library** shows every character's images; normal **Pictures** stays with the character you are working on |
 | Edit a lorebook | **World** |
 | Edit presets, regex or STscript | **Advanced tools → Writing presets**, **Text cleanup** (regex), or **Quick Replies** (includes STscript) |
+| Choose how Studio writes a character | **Character Profiles** in Advanced tools; select a writer in the generator or on an existing character. |
+| Keep a character’s voice in a different setting | **Character tools → Decompose character…** to review one card, then **Advanced tools → Creative Library → Create adaptation…**. Use **From composition…** in Characters to draft a separate card. [How editions work](#creative-library) |
 | Edit the studio's AI instructions | **Advanced tools → AI instructions** |
 | Try a character before exporting | **Try a conversation**; select a character and connection, then **Start conversation** |
 
+**Studio tools** holds AI setup, Undo, Redo, the field edit mode, content level, Help and Find. **Character tools** holds the writing model, advanced tabs and Delete character. **Project items** shows or hides the library.
+
 **Help** is searchable and can take you to the relevant screen. **Find** / **Ctrl+K** jumps to items and actions.
-On small screens, **Project items** opens the sidebar. The character editor's **Advanced** button reveals prompt
+Open **Character tools** for prompt
 overrides, metadata, extension data and compatibility checks.
 
 ### Delete an item and undo it
@@ -133,7 +158,7 @@ saved versions; custom prompts and regex have their own Delete controls. The con
 explains what is included. Built-in prompt slots can be disabled with their checkbox instead of deleted.
 
 These actions remove the **project copy**; they do not delete installed SillyTavern items. Choose **Undo** in the
-notification to restore the deletion. The top-bar **Undo** remains available after the notification closes.
+notification to restore the deletion. **Studio tools → Undo** remains available after the notification closes.
 Undo history is for the current open project session; snapshots and project bundles preserve project data for
 longer-term recovery. They still reference media files stored in SillyTavern: back up those files separately too.
 
@@ -178,13 +203,13 @@ and **Discard** removes everything it made.
 
 ### Choose how AI edits land
 
-| | **AI edits directly** (default) | **Review AI edits** |
+| | **Direct field edits** (default) | **Review field edits** |
 |---|---|---|
 | Field edits and other proposal-based AI actions | Land in your project immediately | Wait as proposals in the inspector |
 | You | Read, play, undo anything with Ctrl+Z | Accept, revise or reject each change, with a diff |
 | Good for | "Just make me something good" | Polishing a card you care about |
 
-Toggle the mode with **AI edits directly / Review AI edits** in the top bar. **3 takes** always offers a choice.
+Toggle the mode with **Direct field edits / Review field edits** in Studio tools. **3 takes** always offers a choice. **Adjust with AI** always requires one decision for the entire preview and never publishes to SillyTavern.
 The multi-step generator writes its selected stages into the project in either mode; it takes a snapshot before
 starting and supports Undo and Discard. When **Build the rest for me** develops an existing character, its final
 polish offers fixes for review instead of replacing your writing. AI changes record their model and prompt history.
@@ -218,6 +243,30 @@ directions in the checked fields or the ordinary edit instruction while keeping 
 It applies to example dialogue, first messages, alternate openings and dialogue drafted by **Build the rest for me**.
 Both **Structured** and **Raw text** expose the same AI controls. Context choices and voice direction are Studio
 preferences; the generated card text exports normally without adding nonstandard fields to the V2/V3 card.
+
+### Character Profiles
+
+An authoring profile guides Studio’s writing. It is not a chat preset (how you play) or a Connection Manager profile (where a request goes). Changing it leaves your card, live chat, image settings and connection alone.
+
+- **General Character** follows the brief. **SFW — Short Encounter** plans a focused social meeting; **SFW — Living Character** develops independent interests and shared history. SFW narrows writing even in an Adult project.
+- **NSFW — Short Encounter** explores attraction and boundaries. **NSFW — Challenge Encounter** adds counterplay and outcomes. **NSFW — Living Character** balances everyday and intimate life. These require adults and an explicit **Adult** project level under **AI instructions**. Selecting one never raises the level for you.
+- **Adventure Encounter** gives an obstacle multiple solutions. **Adventure Companion** has goals after the quest. **Game Master** creates a narrator with several actors and world rules.
+
+Cards without an assignment use **General Character** (or **Game Master** for narrators). Existing character instructions instead become one editable **Legacy Custom** profile on upgrade. Deleting it is permanent; original instructions remain for old runs and unrelated tools. A missing assigned ID needs an explicit replacement or library import before writing with AI. Manual editing and exports still work. Renaming or editing a writer affects future requests, never existing prose.
+
+The automatic concept step also makes a private blueprint. The original brief stays separate from the model’s premise. Card, opening, linked lore and critique requests can use these notes until you change the card, assignment, answers or writing method. Restricted edits omit inseparable history. If a pending run’s inputs change, keep its completed work and start a fresh run. Old runs finish with their original instructions.
+
+In **Advanced tools → Character Profiles**, choose **New profile** for a blank writer. Link modules in order or leave them out; local direction wins. Or inspect a built-in and **Duplicate** it. Copies keep shared links. To fork a link, duplicate the module, then unlink the old one and link your copy. Changes affect all named dependents.
+
+**Export** saves a JSON definition with its linked modules. **Export collection** uses the filtered list. Review packages of up to 1 MB before installing. Identical dependencies are reused; conflicting definitions get separate copies unless you explicitly update a custom item and its listed dependents. Built-in roots always copy. Packages do not include private work. Project ZIPs contain private answers and plans, not library definitions; move those separately.
+
+Under **Creation controls**, add a toggle, then a short text control. Set **Show when** to that toggle and **Equals** to Yes. Hidden answers stay private and are not required. Override or hide a linked default on a profile without editing the shared module. Expand options under the picker to answer; each character remembers its own choices.
+
+In **Knowledge and examples**, limit a group by stage and field. **always** includes everything, **manual** uses only checked entries, **keyword** matches literal text without case sensitivity, and **random** or **weighted** draws distinct entries up to your count. A larger positive weight makes an entry more likely. A run reuses its draws. Examples illustrate style, not facts. **Test a writing request locally** shows the instructions, context and schema without sending anything.
+
+Allow up to 256 entries per group and 16,000 characters per entry. Selected groups must fit 12,000 characters each including labels, all guidance 32,000, and the prepared system, user text and JSON schema together 60,000. Reduce the named contribution rather than relying on truncation.
+
+The chosen writer guides ideas, card drafts, writing from a picture, remix results, field edits, opening generation, **Adjust with AI**, **Build the rest for me**, and **Invent 3** test scenarios. **Critique & fix** reads the actual openings, voice direction and linked lore. Fixes to existing cards wait for review; unsupported list edits stay notes. Only a new card’s automatic polish can apply eligible fixes directly. Picture generation, simulated replies, live chats and chat presets do not receive the profile.
 
 ### Your instructions, your rating
 
@@ -272,6 +321,44 @@ A taste of the first message:
 > (…) *"So. Are you going to help me keep the light burning, Inspector, or are you just going to watch?"*
 
 <div align="center"><img src="docs/assets/divider.svg" width="520" alt="" /></div>
+
+## Persistent opening illustrations
+
+In **Characters → Openings**, the first message and each alternate greeting have **Generate illustration**, **Replace illustration** and **Remove illustration** controls. Configure NanoGPT image editing and the normal creation text connection first; choose/upload the character's original portrait in **Pictures**. No active chat or user reply is needed. The selected opening and card details supply the scene; the selected original portrait anchors identity/style. First-person user POV keeps the character visible and the user completely off-screen.
+
+Generation saves a reusable picture with that opening without changing the avatar. Editing text or choosing another portrait marks it potentially outdated; nothing regenerates automatically. Images follow explicit alternate row moves/removals, including duplicate greeting text. Remove clears only the managed illustration, not the opening or hand-written image markup. Undo restores the association. Images remain in the project picture library until explicitly deleted.
+
+Use **Export & use → Review & apply to SillyTavern…** (or **Create as new SillyTavern character**) to write native inline Markdown into the saved first/alternate greetings. Project-wide apply/create and exports use the same associations. Saved pictures are reused without another image request. Existing historical chat messages are not rewritten: start a new chat/select the updated card opening to see it. Opening images in Markdown can contribute local URL text to prompts; binary image data is never inserted into greeting text.
+
+**Portable sharing: choose CHARX.** It includes validated, content-addressed PNG assets and native ST 1.19-compatible destination links. Importing into Studio restores clean editing text and fresh local image IDs/URLs. The default ST CHARX importer can extract those images without this extension rendering the greetings. Destination folders follow the card's sanitized display name (not its avatar filename); different images for duplicate names have distinct hash filenames. After import, ordinary native renames keep the already materialized links; if another tool rewrites/strips assets or Markdown, portability cannot be guaranteed.
+
+**PNG and JSON do not bundle extra image files.** They retain local links and show a warning: those links need the original files on the same installation. Use CHARX to move an illustrated card to another installation. Missing/corrupt images fail apply/export rather than silently discarding them. Apply reads back the exact native greeting fields; a verification failure is reported with the live backup retained. Imported assets and owned local images have URL/size/PNG validation; CHARX expansion is bounded.
+
+One explicit generation click submits at most one image request; there are no automatic paid retries. Cancellation cannot guarantee a refund for a request already submitted. Test fixtures verify payloads, persistence and portability logic, not live model visual quality. Group-only greetings are not illustrated by these controls.
+
+## NanoGPT scene illustration
+
+One button illustrates the **current live conversation**, not only a fixed emotion. The original portrait anchors identity and drawing style; the scene can change clothes, surroundings, pose, expression and framing.
+
+**First portraits and ordinary pictures (1.3.5):** NanoGPT also supports deliberate text-to-image generation. A new character needs no uploaded portrait: **Generate picture** paints from the written appearance/prompt, saves it, and selects the first portrait as the avatar. Later ordinary pictures use that selected portrait when reference use is enabled; uncheck **Use this character’s portrait as a reference when supported** to deliberately paint from text instead. Text-only models are valid for first/new pictures, but cannot edit an existing reference. Choose a model that supports the requested mode. NanoGPT is also available for the selected **Portrait** step in the regular character-creation pipeline; failed image requests or image saves are never automatically retried. Expression packs still require ComfyUI.
+
+**Chat framing (1.7.1):** The chat shortcut and Pictures scene preview use your viewpoint and keep the character in focus. The prompts prefer to keep your body out of frame but allow natural contact, such as a hand taking an umbrella. Both the scene writer and the image model are told to keep your face hidden, even in reflections, using framing or natural obstructions. Opening illustrations still keep you entirely off-screen.
+
+1. Open a one-character SillyTavern chat. Bring that exact character into Studio with the character-panel feather or **Home → From SillyTavern**, then open **Pictures**. Its portrait must be loaded or selected.
+2. Under **AI setup → Images** (or **Image settings**) select **NanoGPT**. Set a **browser-saved API key** and an editing-capable model ID. **Load image models** discovers supported models without spending image credits. Examples include `bytedance/seedream-v5.5`, `hidream-o1-image` and `hidream-o1-image-dev`; availability is controlled by NanoGPT.
+3. Choose **Auto** output resolution or a size advertised by the selected model. Choose the initial context and per-update message limit (default 12, maximum 40). The first illustration, or a rebuild after a covered edit, deletion, visibility change, reorder or swipe, reads only the most recent visible text. It cannot recover omitted events. Each window allows 18,000 characters, up to 6,000 per message. Later requests process all new visible turns in order, splitting long messages as needed.
+4. Return to **Pictures** and click **Illustrate current scene**. Optional visual direction can specify framing or emphasis. The normal creation connection/profile supplies the text LLM, including a NanoGPT text connection if that is what you already use.
+5. The new image and its scene description appear in a preview and the character gallery. Expand **Generated editing instructions** to inspect the actual prompt. The avatar, card, chat messages and existing expressions are not replaced. This action does not insert the image into chat or update the Character Expressions sidebar.
+
+**Chat quick action (1.3.4):** once NanoGPT is configured, use **More menu → Illustrate current scene**, directly after **Continue**. It finds or imports the exact active character, reuses its existing project or creates one if needed, and runs entirely in the background. It adds a native image attachment to the latest visible character reply (not a later user/system message) and saves the chat. Studio stays closed; the active project/navigation is not switched. The gallery also retains the result. Existing native, legacy or inline images disable/refuse the action before LLM/image work; a saved image from another tab is checked too. Duplicate clicks and concurrent same-browser-tab actions are blocked. Message edits, swipes, deletions and chat changes invalidate the target; it never silently retargets a newer message. Missing setup produces an error without opening Studio. Native chat save failures are read back and reported rather than treated as success; a visible attachment is kept so clicking again cannot incur another image charge.
+
+**Scene memory and privacy:** Pictures and More share the latest physical facts, eligible turn count and history digest for each account handle, character avatar and saved chat in this browser. The checkpoint contains no transcript, image or editing prompt. It is not written to chat, cards, Studio projects or exports. Gallery images still keep their own generated instructions. This local storage is unencrypted, readable by same-origin scripts and can outlive a deleted chat. Clear the site’s storage to remove it (this also removes browser-saved keys), or remove only entries starting with `creative-studio:scene:`. Without Web Locks, memory is limited to this tab’s session. Without account identity, usable storage or secure hashing, Studio warns and works from recent messages without saving continuity.
+
+**Credentials and privacy:** **Save key** always saves the NanoGPT API key in this browser's local storage for the current ST account, separately from projects, extension settings, backups and exports. It survives reloads/restarts until **Forget saved key** or clearing site storage. Other browsers/devices require entering their own key. The storage namespace comes from the stable current account handle (`/api/users/me`); saving a key does not write account metadata or depend on a delayed settings save. Browser storage is readable by same-site scripts/extensions and is not an encrypted server vault. Optional ST vault selection still requires a server already permitting key exposure; Studio does not enable exposure or rotate keys. NanoGPT is called directly at `https://api.nano-gpt.com`. Portraits are re-encoded to strip embedded card metadata. Bounded card/chat text goes to the creation LLM; the prepared portrait and editing instruction go to NanoGPT.
+
+**Limits and cost:** one click submits at most one paid image-generation request; there are no automatic image retries. Text is billed separately by your creation provider. Each new batch needs one scene update; unchanged scenes skip that step. Before multiple updates, Studio shows the message and request counts. Declining sends nothing to either model. Image direction takes a separate text request and may need a repair call. Completed updates survive a failed render. Ordinary chat never runs scene analysis or injects these facts into roleplay. Cancellation stops waiting and prevents subsequent steps, but cannot guarantee a submitted provider job is cancelled or refunded. Image-input capability and supported resolutions are checked before generation. Missing/invalid portraits and unsupported models fail rather than falling back to text-to-image. Chat changes cancel the action and stale results are not attached. Group chats are not supported by this action. No model guarantees perfect identity retention, particularly when a close-up reference must become a full-body scene. Background-removal/expression-pack generation still uses ComfyUI. The whole-chat/metadata equality guard was removed at user request in 1.3.3: native integrity/cache/plugin bookkeeping can legitimately differ from disk. Reply/chat/swipe ownership and already-image protection remain. Chat saving uses native whole-chat persistence; avoid simultaneous editing from another tab/device because remote full-chat conflict protection is no longer provided.
+
+[Verification instructions](docs/TESTING-SCENES.md). Automated and browser integration tests use explicitly labeled service fixtures; they do not establish live model quality or account billing entitlements.
 
 ## ✦ Pictures, too
 
@@ -344,6 +431,20 @@ reach works. Prefer SillyTavern's Image Generation extension? Pick it instead. S
 
 <div align="center"><img src="docs/assets/divider.svg" width="520" alt="" /></div>
 
+## Creative Library
+
+**Create adaptation…** on a project Character makes a reusable edition, not a playable card. An opening or situation defaults to Automatic (save a valid result); a dependent role, relationship, setting or species defaults to Reviewed. Override per operation, or choose Manual to edit offline. Preserve protects a fact; Adapt retains ancestry, Replace creates independent text, Remove excludes the fact and Add component supplies new material. Resolve conflicts and revise affected dependencies before saving. Inspector → Review → All resumes comparisons even in direct field mode.
+
+Open **Advanced tools → Creative Library**, Find or Help. This project saves with your draft; Account is shared across your projects. Promotion copies the selected dependency tree without relinking. A creative JSON package contains selected definitions and effective dependencies only (up to 256 definitions and 1 MB), not private evidence, excluded history, cards, drafts, connections or media. Read the actual writing before sharing. Import reuses matching revisions and copies conflicts unless you explicitly confirm an update.
+
+A **component** is one reusable piece of writing, such as a voice, habit or ability. A **composition** groups components and other compositions. Two Characters can share a Species without sharing their histories. Start with one Personality if that’s all you need. Names are labels: references use stable IDs and accepted revisions, not the latest similarly named item.
+
+**Share a card, not your workspace.** Generate card creates a new draft. Use **Export & use** separately for approved native JSON, PNG or CHARX and share the linked World Info file if needed. CHARX carries embedded assets. Native imports do not reconnect to your sources. In a bundle, same-name cards have numbered filenames; check their contents before installing.
+
+Keep the entire backup ZIP and `project.studio.json` private. They can contain source excerpts, writing plans, revisions, reviews and conversations. Opening a copy restores its own decisions and accepted snapshots, not your Account catalog. Use **Disconnected Account → Reconnect and compare Account** to review a match, or **Detach** to keep a local copy. If a snapshot is damaged, restore a good backup before reusing that composition; its playable card still works.
+
+Before upgrading, keep a private backup. To roll back, first export any new reusable definitions and playable cards. Restore the earlier extension and pre-upgrade backup; an older writer may drop new private fields. Leave the separate Account document intact. Restoring a project does not undo live SillyTavern changes.
+
 ## ✦ Already have characters?
 
 <div align="center">
@@ -364,8 +465,11 @@ Export), or choose **Home → From SillyTavern**.
 - **Or add what it lacks.** *Build the rest for me* says up front what it will add (openings, a lorebook, a preset,
   regex, Quick Replies, image prompts, a portrait) and never overwrites what is already there.
 - **Apply when ready.** In **Export & use**, *Review & apply to SillyTavern…* shows a field-by-field diff for a
-  linked character and backs up what it replaces. *Create as new SillyTavern character* creates a separate card.
-  Click the feather again later and you land back in the same project.
+  linked character and backs up what it replaces. *Create as new SillyTavern character* links your draft to the new card, leaving the original untouched.
+- **Choose the link.** In **Export & use**, check the filename beside *Linked to*. Use *Change linked character…* or
+  *Link to SillyTavern character…* to choose the target for future updates, chat illustrations and the feather shortcut.
+  Linking or unlinking never copies card text or replaces your pictures. If another draft in this project already uses a card,
+  unlink it there first. Project-wide Apply offers to create a new card for an unlinked draft, not update the old one.
 
 Characters the studio sends to SillyTavern arrive already linked to their lorebook, so nothing needs wiring up by hand.
 
@@ -424,7 +528,7 @@ workshop has its own **AI buttons** for when you only want one piece.
 </tr>
 <tr>
 <td valign="top">
-<img src="docs/assets/shots/stage.webp" alt="Images tab: the character's transparent joy sprite standing inside the painted workshop scene, above the prompts" />
+<img src="docs/assets/shots/stage.webp" alt="Pictures tab: the character's transparent joy sprite standing inside the painted workshop scene, above the prompts" />
 <b>Character → Pictures</b>: the earlier screenshot shows the stage. The current page starts with the character's current portrait, followed by an editable prompt and <i>Generate picture</i>; the stage is inside <i>Expression sprites</i>.
 </td>
 <td valign="top">
@@ -451,7 +555,7 @@ workshop has its own **AI buttons** for when you only want one piece.
 
 | Area | What you can do |
 |---|---|
-| **Home** | Import, bring in, write or generate a character; choose generation scope; review project checks and links. **Project details & notes → Download project bundle…** exports ST-native files plus a re-importable project. **Use in SillyTavern…** opens the application plan; supported updates record live backups. |
+| **Home** | Import, bring in, write or generate a character; choose generation scope; review project checks and links. **Project details & notes → Download private backup…** exports ST-native files plus a re-importable project. **Use in SillyTavern…** opens the application plan; supported updates record live backups. |
 | **Characters** | Write, Openings, Voice, Pictures, World and Export & use; a basics checklist; **Ask AI** for additive edits, rewrites or three takes; **Build the rest for me** and **Critique & fix**. Advanced tabs retain the full V3 fields, embedded lore, metadata, assets, extensions and compatibility checks. Import PNG/CHARX/JSON; upload a portrait; export PNG, CHARX or JSON; create or update a SillyTavern character with linked lore. |
 | **World** | Build linked lorebooks; steer entry content with **Ask AI**; entry controls, checks and **activation preview**; extraction from text or chat; contradiction and gap audit; trigger-word suggestions. |
 | **Advanced tools → Writing presets** | Generate a preset from goals or from the project; Chat Completion Prompt Manager editor (order, enable, roles, relative/in-chat depth, triggers, forbid overrides, divider markers used by large community presets); samplers and formatting; assembled-prompt preview with token counts from ST's tokenizer; **live dry run**; AI critique; versions and compare; Text Completion instruct/context/system-prompt/reasoning templates rendered by **SillyTavern's own functions**; connection profiles shown as *selections*, separate from preset contents |
@@ -474,7 +578,7 @@ can chat, the studio can create.
   local server through *Custom (OpenAI-compatible)*). The studio sends a JSON schema, which most providers honour,
   and it parses and repairs the answer either way.
 - **Text Completion** works too. The studio asks for JSON by instruction and repairs what comes back.
-- **Want a different model for writing than for playing?** Click **AI setup** in the top bar (or
+- **Want a different model for writing than for playing?** Click **Studio tools → AI setup** (or
   *＋ Add a provider…* in any *Creation model* menu). Pick OpenRouter, OpenAI, Claude, Google AI Studio, DeepSeek,
   Mistral, Groq, xAI, **LM Studio**, **Ollama** or any OpenAI-compatible server. Paste a key, or reuse one already
   stored in SillyTavern, then load the provider's real model list, pick one and save. A **Test** button checks the
@@ -485,6 +589,8 @@ can chat, the studio can create.
 > *Connection Manager* profile referring to that key by id, rather than copying the key into the project.
 > SillyTavern's active chat key is preserved. Project bundles can contain imported connection-profile fields,
 > including custom URLs: do not put credentials in URLs, and inspect those fields before sharing a bundle.
+> The private, re-importable ZIP (`project.studio.json`) includes history and keeps **Adjust with AI** conversations and pending edits.
+> Share the native card and World Info files instead if you only want to share approved content.
 
 **Earlier end-to-end runs:** DeepSeek V3.1 via OpenRouter (full roleplay in about five minutes), and a local qwen3 8B
 through Ollama (slow on CPU, but complete). The 0.3 usability checks did not make paid model or image-generation
@@ -496,10 +602,10 @@ requests; see [verification details](docs/STATUS.md).
 
 - **Projects first.** Editing a project does not update installed SillyTavern characters or tools. Applying a
   project, creating or updating a character, and installing sprites or scripts are explicit actions.
-- **Backups.** Supported live updates record a backup that can be restored from the inspector. Expression-sprite
+- **Backups.** Home requires a listed Studio project snapshot before bulk apply. It does not roll back live data. Restore supported live updates separately from Inspector → Snapshots → Live SillyTavern backups. Expression-sprite
   installation and Quick Reply installation through Home's application plan do not save the previous files or set;
   back up existing expressions and Quick Reply sets before replacing them through those paths.
-- **Undo project edits.** Use **Undo** in the top bar, or Ctrl+Z / Ctrl+Y outside text fields. Advanced-item
+- **Undo project edits.** Use **Studio tools → Undo**, or Ctrl+Z / Ctrl+Y outside text fields. Advanced-item
   deletion also offers Undo in its notification. Undo history resets when loading a project; snapshots provide
   longer-term recovery. Undo does not reverse an install or update in SillyTavern; restore a live backup where one
   was recorded, or your own backup for the installation exceptions above.
@@ -533,14 +639,13 @@ Use <b>Delete</b> beside its name in the project sidebar or workshop list. The e
 <summary><b>I have zero ideas. Does it still work?</b></summary>
 <br />
 Open <b>Home → Generate with AI</b>, choose what to create, leave the idea box empty and press <b>Surprise me</b>.
-The optional dials under <b>Customize tone &amp; steps</b> (genre, tone, rating,
-point of view, card type) nudge it without asking you to write anything.
+The optional dials under <b>Customize tone &amp; steps</b> (genre, tone, point of view, reply length) nudge it without asking you to write anything.
 </details>
 
 <details>
 <summary><b>It keeps toning my story down. Can I change what it tells the AI?</b></summary>
 <br />
-Yes. Set the project's content level with the pill in the top bar (<i>Mature themes</i> is the default, <i>Adult</i>
+Yes. Set the project's content level with the pill in Studio tools (<i>Mature themes</i> is the default, <i>Adult</i>
 allows explicit content), and open <b>Advanced tools → AI instructions</b> to read or rewrite the editable writing instructions. Your
 versions apply to every project; <b>Reset</b> brings the studio's own back. A cloud model can still refuse on its own
 account; if one does, pick another writing connection in <b>AI setup</b>.
@@ -578,7 +683,7 @@ confirmation explains shared uses; deletion clears the picture's project referen
 removes the whole character instead. <b>Pictures → Project picture library</b> also has direct delete buttons,
 and opening an image shows which characters use it. The <b>Unused</b> filter finds pictures no character uses;
 <b>Remove unused</b> offers to clear them together. Removing a character also removes pictures only it used.
-Use the top-bar <b>Undo</b> to restore a removal.
+Use <b>Studio tools → Undo</b> to restore a removal.
 </details>
 
 <details>
@@ -610,11 +715,14 @@ About a dozen: one per step, plus the occasional retry or repair. With a fast cl
 <br />
 In your SillyTavern user files (<code>data/&lt;user&gt;/user/files/cstudio-*.json</code>), saved automatically, with media
 next to them. They follow you across browsers on the same SillyTavern. Under <b>Home → Project details &amp; notes</b>,
-<b>Download project bundle…</b> exports project data and ST-native files; <b>Open project or bundle…</b> imports one.
+<b>Download private backup…</b> exports project data and ST-native files; <b>Open project or bundle…</b> imports one.
 The bundle is not a complete portable media backup: the project JSON retains media URLs, and not every gallery
 image or expression is embedded or remapped. Back up the SillyTavern media files too when moving installations.
 Individual PNG cards embed their avatar, and CHARX exports can carry their packaged assets. Autosave saves your
 Studio project; it does not apply its changes to your SillyTavern chat.
+If saving fails, use Retry save or Ctrl+S. Cancel keeps your edits and Undo. Only continue with a browser
+copy when Studio has verified the exact revision: reopen it from the project list in the same browser,
+device and account when the list is available. Clearing site data can erase it. Discard can lose edits.
 </details>
 
 <details>
@@ -643,7 +751,9 @@ Plain ES modules, no build step. The UI is Preact + htm, and zip handling is ffl
 npm test
 ```
 
-201 unit tests cover card formats (PNG chunks, V1/V2/V3, CHARX), the lorebook engine, the regex engine, presets,
+For the full Studio shell with synthetic services, run `npm run test:browser:serve`. Open `/tests/browser/studio.html?creative` for the responsive review checks or `/tests/browser/studio.html?kotone` for the apartment, temple and human editions. Append `#light` for light colors. Wait for the tab title `PASS`; the console lists the native files inspected by the Kotone test. Scripted answers test request boundaries and file contents, not roleplay quality.
+
+The Node tests cover card formats (PNG chunks, V1/V2/V3, CHARX), the lorebook engine, the regex engine, presets,
 STscript and Quick Reply analysis, bundles, playtests, the AI instructions and content levels, the AI gateway (routes, lenient JSON, repair, timeouts) and the
 generation pipeline, workflow guidance, draft persistence, and deletion/Undo behavior. A live suite runs inside a
 SillyTavern tab against its server and creates then removes `CSTEST_*` items. Run it on a separate local test

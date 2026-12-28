@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Character Profiles — isolated browser fixture</title><link rel="stylesheet" href="/style.css">
+<style>
+body { margin: 0; --SmartThemeBodyColor:#eee; --SmartThemeBorderColor:#51565d; --SmartThemeQuoteColor:#8edaca; --SmartThemeBlurTintColor:#262c33; --mainFontFamily:system-ui; --mainFontSize:16px; }
+body { background:#15191e; --black50a:#0008; --SmartThemeShadowColor:#000; }
+.text_pole { color:inherit; background:#191f26; padding:8px; border:1px solid #51565d; border-radius:6px; }
+/* Approximate the host's icon footprint without loading external fonts. */
+.fa-solid::before { content:'◇'; display:inline-block; width:1em; }
+.fa-xmark::before { content:'×'; } .fa-table-columns::before { content:'◫'; }
+.fa-arrow-left::before { content:'←'; } .fa-plus::before { content:'+'; }
+</style></head>
+<body><div id="cs-root" class="cs-open"></div><script type="module" src="./studio-tests.js"></script><script type="module">
+import './studio-tests.js';
+fixture.answer = ({jsonSchema}) => {
+    switch (jsonSchema.name) {
+        case 'premise': return {title:'Hill',logline:'Quiet',premise:'Shrine keeper',card_type:'character'};
+        case 'character_concepts': {
+            const {minItems,items} = jsonSchema.value.properties.candidates;
+            return {candidates:Array.from({length:minItems},(_,i)=>({name:i?`Keeper ${i}`:'Ada',hook:'Keeps the shrine',
+                sections:Object.fromEntries((items.properties.sections?.required ?? []).map(k=>[k,'private intention']))}))};
+        }
+        case 'card_fields': return {fields:{description:'Approved keeper',personality:'Quiet',first_mes:'Hello',scenario:'At the gate',mes_example:'<START>\n{{char}}: Yes.',tags:['shrine']},rationale:'Fits'};
+        case 'greetings': return {greetings:Array.from({length:jsonSchema.value.properties.greetings.minItems},(_,i)=>({situation:'Day '+i,text:'Opening '+i}))};
+        case 'critique': return {strengths:['Voice'],issues:[]};
+        case 'field_variants': return {variants:Array.from({length:jsonSchema.value.properties.variants.minItems},(_,i)=>({text:i?`Other ${i}`:'New prose',rationale:'Fits'}))};
+        case 'field_addition': return {addition:'More prose',joiner:'new line',rationale:'Fits'};
+        default: throw Error('Unexpected request '+jsonSchema.name);
+    }
+};
+if (location.search === '?test') {
+    const {store,env,other,calls,unexpected,answer} = fixture;
+    const tick = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const check = (ok,why) => { if (!ok) throw Error(why); };
+    const click = async label => {
+        const button = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label);
+        check(button && !button.disabled,label);
+        button.click(); await tick();
+    };
+    document.querySelector('.cs-start-ai').click(); await tick();
+    const idea = document.querySelector('.cs-gen-idea');
+    idea.value = 'An adult shrine keeper'; idea.dispatchEvent(new Event('input',{bubbles:true})); await tick();
+    const save = env.saveNow, pending = Promise.withResolvers();
+    env.saveNow = () => pending.promise;
+    await click('Create from my idea'); await click('Stop'); pending.resolve(); await tick();
+    env.saveNow = save;
+    const latest = () => store.get().generationRuns.at(-1);
+    check(latest().status==='cancelled' && !calls.length,'Cancelled before snapshot');
+    let release;
+    fixture.answer = args => args.jsonSchema.name==='card_fields'
+        ? new Promise(resolve => { release = () => resolve(answer(args)); }) : answer(args);
+    await click('Preview premise');
+    const [system,user,schema] = [...document.querySelectorAll('.cs-generator pre')].map(e=>e.textContent);
+    await click('Create from my idea');
+    check(calls.length===3 && calls[0].prompt[0].content.startsWith(system+'\n') && calls[0].prompt[1].content===user &&
+        JSON.stringify(calls[0].jsonSchema.value)===JSON.stringify(JSON.parse(schema)), 'Preview differs from submission');
+    await click('Stop'); release(); await tick();
+    check(latest().status==='cancelled' && latest().steps.concept.status==='done' && !store.get().characters.at(-1).card.data.description,'Lost work or late write');
+    await click('Resume'); check(calls.length===4,'Repeated a completed step');
+    store.reset(other); release(); await tick();
+    check(calls.length===4 && !unexpected.length && !store.get().characters.length && !store.get().generationRuns?.length,'Late result crossed projects');
+    document.title = 'PASS';
+}
+</script></body></html>

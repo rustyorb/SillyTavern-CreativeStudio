@@ -15,7 +15,8 @@ body { margin: 0; background: #171717; color: #ddd; font: 15px system-ui; }
 // schemas, generation, word checks and undo run normally. No user data, network writes or model calls.
 import { html, render, useState } from '../../vendor/preact-htm.mjs';
 import { createProject, newCharacter } from '../../src/core/project.js';
-import { createStore, useStore } from '../../src/ui/store.js';
+import { createStore } from '../../src/core/store.js';
+import { useStore } from '../../src/ui/store.js';
 import { CharactersArea } from '../../src/ui/areas/characters.js';
 const p = createProject('Disposable remix test');
 p.characters = ['Mara', 'Orin'].map((name, i) => {

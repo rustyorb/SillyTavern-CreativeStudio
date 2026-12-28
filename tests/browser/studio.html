@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio — browser fixture</title><link rel="stylesheet" href="/style.css">
+<style>
+body { margin: 0; --SmartThemeBodyColor:#eee; --SmartThemeBorderColor:#51565d; --SmartThemeQuoteColor:#8edaca; --SmartThemeBlurTintColor:#262c33; --mainFontFamily:system-ui; --mainFontSize:16px; }
+body { background:#15191e; --black50a:#0008; --SmartThemeShadowColor:#000; }
+.text_pole { color:inherit; background:#191f26; padding:8px; border:1px solid #51565d; border-radius:6px; }
+body.light { --SmartThemeBodyColor:#1b2227; --SmartThemeBorderColor:#747e87; --SmartThemeQuoteColor:#006657; --SmartThemeBlurTintColor:#f6fafb; background:white; }
+body.light .text_pole { background:white; }
+/* Approximate the host's icon footprint without loading external fonts. */
+.fa-solid::before { content:'◇'; display:inline-block; width:1em; }
+.fa-xmark::before { content:'×'; } .fa-table-columns::before { content:'◫'; }
+.fa-arrow-left::before { content:'←'; } .fa-plus::before { content:'+'; }
+</style></head>
+<body><div id="cs-root" class="cs-open"></div><script type="module" src="./studio-tests.js"></script></body></html>

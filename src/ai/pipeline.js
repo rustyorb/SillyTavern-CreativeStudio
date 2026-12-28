@@ -2,8 +2,12 @@
 // image prompts → self-critique. Each step turns AI output into real, linked project artifacts.
 // Pure: the AI call is injected (runTask), so the pipeline is unit-testable with a fake model.
 
-import { clone, uid } from '../core/bytes.js';
-import { newCharacter, upsertArtifact, editArtifactField, findArtifact, logHistory, now, createProposal, addProposals, forgetMedia } from '../core/project.js';
+import { clone, uid, hashString, stableStringify } from '../core/bytes.js';
+import { resolve, idOf, check as requireValid } from '../core/creative.js';
+import { planBasis, compatiblePlan, resolveAuthoring, editionFacts } from './authoring-context.js';
+import { registry } from './authoring-library.js';
+import { contentOf } from '../core/content.js';
+import { assigned, authoringFor, newCharacter, upsertArtifact, editArtifactField, findArtifact, logHistory, now, createProposal, addProposals, forgetMedia } from '../core/project.js';
 import { emptyCardV3, tidyExamples } from '../core/card.js';
 import { newEntry } from '../core/lorebook.js';
 import { emptyCcPreset, mergeGeneratedPrompts } from '../core/preset.js';
@@ -11,7 +15,7 @@ import { defaultScript } from '../core/regex.js';
 import { newSet, addQr, QR_FLAGS } from '../core/qr.js';
 import { characterPrompt, characterNegative } from '../core/comfy.js';
 import { selectedContextFields } from '../core/field-context.js';
-import { dialText, cardDigest, CARD_FIELDS, CORE_CARD_FIELDS, entryTitle, entryKeys, tidyTags } from './tasks.js';
+import { prepareTask, validateWritingResult, dialText, cardDigest, CARD_FIELDS, CORE_CARD_FIELDS, entryTitle, entryKeys, tidyTags } from './tasks.js';
 
 const STRING_FIELDS = ['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'system_prompt', 'post_history_instructions'];
 /** Without these the card is not playable; the card step re-asks for any that come back empty. */
@@ -40,11 +44,17 @@ function track(state, type, id) {
     return { ...state, created: [...(state.created ?? []), { type, id }] };
 }
 
+export function critiqueArgs(project, ch) {
+    const lore = (ch.links?.lorebooks ?? []).flatMap(id => Object.values(findArtifact(project, 'lorebooks', id)?.data?.entries ?? {}));
+    return { characterId: ch.id, card: ch.card, voiceDirection: ch.voiceDirection, lore, lockedFacts: ch.remix?.locks };
+}
+
 export const STEPS = [
     {
         id: 'premise', label: 'Premise', task: 'project.premise', needs: [],
         build: (s, p, dials) => ({ idea: s.idea, dials }),
         apply: (project, v, s) => {
+            if (s.writing?.edition) return {project,state:{...s,premise:v}};
             const next = { ...project, premise: `${v.title}\n${v.logline}\n\n${v.premise}`, brief: clone(v), modified: now() };
             if (/^(My first project|Untitled project|New project)$/i.test(project.name) || s.renameProject) next.name = v.title;
             return { project: logHistory(next, { actor: 'ai', action: 'generate', summary: `Premise: ${v.title}` }), state: { ...s, premise: v } };
@@ -57,11 +67,17 @@ export const STEPS = [
             constraints: [s.premise?.card_type === 'scenario' || /narrator/.test(dials.cardType ?? '') ? 'This card is a NARRATOR / game master that voices the setting and several characters; name it after the setting or story.' : '', dials.rating ? `Rating: ${dials.rating}` : ''].filter(Boolean).join(' '),
         }),
         apply: (project, v, s) => {
-            const c = v.candidates[0];
+            const candidate = v.candidates[0];
+            const c = s.writing ? {name:candidate.name,hook:candidate.hook} : candidate;
             const card = emptyCardV3(c.name);
             card.data.tags = tidyTags(c.tags);
-            const isScenario = s.premise?.card_type === 'scenario';
-            const art = newCharacter(c.name, card, { concept: c, kind: isScenario ? 'scenario' : 'character', origin: { kind: 'ai', run: s.runId } });
+            const isScenario = (s.writing?.role ?? s.premise?.card_type) === 'scenario';
+            let art = newCharacter(c.name, card, { concept: c, kind: isScenario ? 'scenario' : 'character', origin: { kind: 'ai', run: s.runId } });
+            if (s.writing) {
+                art = assigned(art,s.writing.assignment);
+                if(s.writing.edition)art.edition=s.writing.edition;
+                art.plan = {brief:s.idea,sections:Object.fromEntries(s.writing.keys.map(key => [key,candidate.sections[key]]))};
+            }
             const next = upsertArtifact(project, 'characters', art, { action: 'create', actor: 'ai', summary: `Generated character concept ${c.name}` });
             return { project: next, state: track({ ...s, characterId: art.id, concept: c }, 'characters', art.id) };
         },
@@ -199,17 +215,13 @@ export const STEPS = [
     },
     {
         id: 'polish', label: 'Self-critique & revise', task: 'character.critique', needs: ['card', 'greetings'],
-        build: (s, p) => {
-            const c = char(p, s);
-            const lore = (c.links?.lorebooks ?? []).flatMap(id => Object.values(findArtifact(p, 'lorebooks', id)?.data?.entries ?? {}));
-            return { card: c.card, lore };
-        },
+        build: (s, p) => critiqueArgs(p, char(p, s)),
         apply: (project, v, s) => {
             let next = project;
             let fixed = 0;
             const offered = [];
             for (const issue of v.issues ?? []) {
-                if (issue.replacement && CARD_FIELDS[issue.field] && issue.severity !== 'low') {
+                if (typeof issue.replacement === 'string' && issue.replacement.trim() && Object.hasOwn(CARD_FIELDS,issue.field) && issue.severity !== 'low') {
                     const value = issue.field === 'mes_example' ? tidyExamples(issue.replacement, char(next, s).card.data.name) : issue.replacement;
                     if (s.fillOnly) {
                         // Building around an existing character never overwrites the author's text: fixes wait for review.
@@ -221,7 +233,7 @@ export const STEPS = [
                 }
             }
             if (offered.length) next = addProposals(next, offered);
-            const notes = (v.issues ?? []).filter(i => !i.replacement || !CARD_FIELDS[i.field]).map(i => ({ level: i.severity === 'high' ? 'error' : i.severity === 'medium' ? 'warn' : 'info', path: i.field, message: `${i.problem} — ${i.suggestion}` }));
+            const notes = (v.issues ?? []).filter(i => typeof i.replacement !== 'string' || !i.replacement.trim() || !Object.hasOwn(CARD_FIELDS,i.field) || i.severity === 'low').map(i => ({ level: i.severity === 'high' ? 'error' : i.severity === 'medium' ? 'warn' : 'info', path: i.field, message: `${i.problem} — ${i.suggestion}` }));
             next = editArtifactField(next, 'characters', s.characterId, 'critique', { time: now(), strengths: v.strengths ?? [], notes }, { actor: 'ai', summary: offered.length ? `Self-critique: ${offered.length} fix(es) proposed for review` : `Self-critique: ${fixed} field(s) revised` });
             return { project: next, state: { ...s, polished: fixed, proposed: offered.length } };
         },
@@ -230,11 +242,26 @@ export const STEPS = [
 
 /** Steps a run includes unless the caller opts in to more (optional steps need something set up first). */
 export const DEFAULT_STEPS = STEPS.filter(s => !s.optional).map(s => s.id);
+const editionBasis=(w,idea,dials,steps)=>hashString(stableStringify([w.edition,w.assignment,idea,dials,steps]));
 
 /** A new run record (stored in project.generationRuns so it survives reloads and can be retried or discarded). */
-export function newRun({ idea = '', dials = {}, steps = DEFAULT_STEPS } = {}) {
+export function newRun({ idea = '', dials = {}, steps = DEFAULT_STEPS, project, assignment, map = registry(), choices = {}, character, edition } = {}) {
+    let writing;
+    if (project) {
+        assignment ??= authoringFor(character,map,project);
+        const w = resolveAuthoring(map,assignment,contentOf(project));
+        writing = { owner:project.id, assignment:clone(assignment), revision:w.revision, content:w.content, role:w.profile.role,
+            keys:w.sections.map(s => s.key), choices:clone(choices), basis:character && planBasis(character,w) };
+        if(edition){
+            const graph=resolve(project.creative,edition);
+            requireValid(!character&&graph.nodes[0].type==='Character'&&w.profile.role!=='scenario'&&graph.facts.length,'Choose a Character with active components and a character profile.');
+            writing.edition=edition;
+            requireValid(steps.every(s=>['premise','concept','card','greetings','lore','polish'].includes(s)),'Choose only character writing steps.');
+            writing.input=editionBasis(writing,idea,dials,steps);
+        }
+    }
     const id = uid('run');
-    return { id, started: now(), idea, dials, selected: steps, status: 'running', steps: Object.fromEntries(STEPS.map(s => [s.id, { status: steps.includes(s.id) ? 'pending' : 'skipped' }])), state: { runId: id, idea, created: [] } };
+    return { id, started: now(), idea, dials:clone(dials), selected: steps, status: 'running', steps: Object.fromEntries(STEPS.map(s => [s.id, { status: steps.includes(s.id) ? 'pending' : 'skipped' }])), state: { runId: id, idea, created: [], writing } };
 }
 
 /**
@@ -247,9 +274,70 @@ export function newRun({ idea = '', dials = {}, steps = DEFAULT_STEPS } = {}) {
  * @param {(run: object) => void} [opts.onRun] called after every state change
  * @param {AbortSignal} [opts.signal]
  */
-export async function runPipeline({ getProject, update, runTask, run, onRun = () => {}, signal }) {
-    let r = clone(run);
+function authoringArgs(step, args, state, project, writer, dials) {
+    if (!writer || !['premise','concept','card','greetings','lore','polish'].includes(step.id)) return args;
+    const ch = char(project,state);
+    const plan = compatiblePlan(ch,writer,args);
+    const brief = state.fillOnly ? plan?.brief ?? '' : state.idea;
+    const {rating,cardType,...preferences} = dials;
+    const out = { ...args, writer, initiating:args.contextFields && !plan ? '' : brief, plan };
+    if(state.writing.edition&&(!args.contextFields||plan)){
+        const targets=step.id==='greetings'?['first_mes']:step.id==='lore'?['lore']:args.only;
+        out.facts=editionFacts(project,state.writing.edition,targets,brief);
+    }
+    if (step.id === 'premise') out.dials = preferences;
+    else if (step.id === 'concept') {
+        out.blueprint = true;
+        out.premise = state.premise?.premise ?? '';
+        out.constraints = `Original author brief: ${brief}\n${dialText(preferences)}`;
+    } else {
+        if (step.id === 'card') {
+            out.concept = ch.plan && !plan ? ch.card.data.name : ch.concept ?? ch.card.data.name;
+            out.style = '';
+            out.lockedFacts = ch.remix?.locks;
+        }
+        if (step.id === 'lore') out.premise = state.fillOnly ? '' : state.premise?.premise;
+        if (step.id === 'greetings') {
+            out.count = writer.profile.openings ?? 3;
+            out.direction = '';
+            out.lockedFacts = ch.remix?.locks;
+            out.minimumWords = ch.remix?.minimums?.alternate_greetings;
+        }
+        out.preferences = dialText(preferences);
+    }
+    return out;
+}
+
+export async function runPipeline({ getProject, update, runTask, run, onRun = () => {}, signal, library = registry, draw }) {
+    const r = clone(run);
+    const w = r.state.writing;
+    const check = () => {
+        if (signal?.aborted) throw new Error('Cancelled');
+        if (!w) return;
+        const project = getProject();
+        const writer = resolveAuthoring(library(),w.assignment,contentOf(project),w.choices,draw);
+        const ch = char(project,r.state);
+        if(w.edition||w.input){
+            requireValid(w.edition&&w.input===editionBasis(w,r.state.idea,r.dials,r.selected)&&r.idea===r.state.idea&&
+                project.creative.heads[idOf(w.edition)]===w.edition&&(!ch||ch.edition===w.edition&&ch.origin?.run===r.id),
+                'Accepted edition or writing inputs changed. Reopen the composition.');
+            resolve(project.creative,w.edition);
+        }
+        if (project.id !== w.owner || writer.revision !== w.revision || writer.content !== w.content ||
+            (r.state.characterId && (!ch || w.basis !== planBasis(ch,writer))))
+            throw new Error('Project, character or profile changed. Start a new run to use current values.');
+        return writer;
+    };
+    const record = (out,writer) => {
+        const ch = char(out.project,out.state);
+        if (!writer || !ch) return out.project;
+        const previous = w.basis;
+        w.basis = planBasis(ch,writer);
+        if (!ch.plan || (r.state.fillOnly && ch.plan.basis !== previous)) return out.project;
+        return { ...out.project, characters:out.project.characters.map(c => c===ch ? {...c,plan:{...c.plan,basis:w.basis}} : c) };
+    };
     const save = () => {
+        if (w && getProject().id !== w.owner) return;
         onRun(r);
         update(p => ({ ...p, generationRuns: [...(p.generationRuns ?? []).filter(x => x.id !== r.id), clone(r)] }), 'generation progress');
     };
@@ -266,24 +354,40 @@ export async function runPipeline({ getProject, update, runTask, run, onRun = ()
         r.steps[step.id] = { status: 'running', startedAt: now() };
         save();
         try {
-            const args = step.build(r.state, getProject(), r.dials ?? {});
+            const writer = check();
+            const build = only => {
+                const base = step.build(r.state,getProject(),r.dials ?? {});
+                if (only) base.only = only;
+                const args = authoringArgs(step,base,r.state,getProject(),writer,r.dials);
+                if (args.writer) {
+                    args.prepared = prepareTask(step.task,args);
+                    args.check = check;
+                    save();
+                }
+                return args;
+            };
+            const args = build();
             let res;
             try {
                 res = await runTask(step.task, args);
             } catch (e) {
-                // One automatic retry for a stuck or failed call, so a hands-free run survives a provider hiccup.
+                check();
+                // Retry text calls only. Images (or a failed image save) may already be billed; require an explicit retry.
                 // Not after a timeout on the main connection: SillyTavern cannot abort that request, so a retry would queue behind it.
-                if (signal?.aborted || (e?.timeout && e?.meta?.mode === 'main')) throw e;
+                if (step.task === 'image.portrait' || signal?.aborted || (e?.timeout && e?.meta?.mode === 'main')) throw e;
                 r.steps[step.id] = { status: 'running', startedAt: r.steps[step.id].startedAt, retrying: e?.message ?? String(e) };
                 save();
                 res = await runTask(step.task, args);
             }
+            check();
             if (!res) throw new Error('No result');
+            if (args.writer) validateWritingResult(step.task,args,res.value);
             let newState = r.state;
             update(p => {
+                check();
                 const out = step.apply(p, res.value, r.state);
                 newState = out.state;
-                return out.project;
+                return record(out,writer);
             }, `generate: ${step.label}`);
             r.state = newState;
             let durationMs = res.generation?.durationMs ?? 0;
@@ -293,19 +397,23 @@ export async function runPipeline({ getProject, update, runTask, run, onRun = ()
             for (let attempt = 0; still.length && attempt < 2 && !signal?.aborted; attempt++) {
                 let fix;
                 try {
-                    fix = await runTask(step.task, { ...step.build(r.state, getProject(), r.dials ?? {}), only: still });
+                    check();
+                    fix = await runTask(step.task, build(still));
+                    check();
                 } catch (e) {
                     // What the step already wrote stays; the gap is reported instead of failing the step.
-                    if (signal?.aborted) throw e;
+                    check();
                     repairError = e?.message ?? String(e);
                     break;
                 }
                 if (!fix) break;
                 const keep = r.state.fillOnly;
                 update(p => {
-                    const out = step.apply(p, fix.value, { ...r.state, fillOnly: true });
+                    check();
+                    const fields = Object.fromEntries(still.map(k => [k,fix.value.fields?.[k]]));
+                    const out = step.apply(p, {fields}, { ...r.state, fillOnly: true });
                     newState = { ...out.state, fillOnly: keep };
-                    return out.project;
+                    return record(out,writer);
                 }, `generate: ${step.label} (missing parts)`);
                 r.state = newState;
                 durationMs += fix.generation?.durationMs ?? 0;

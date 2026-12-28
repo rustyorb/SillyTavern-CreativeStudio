@@ -17,7 +17,8 @@ export const FAMILIES = {
     },
     realistic: {
         label: 'SDXL (natural language)', tags: false,
-        prefix: '', negative: 'lowres, blurry, cartoon, illustration, bad anatomy, deformed, extra fingers, watermark, signature, text, jpeg artifacts',
+        prefix: '', negative: 'lowres, blurry, bad anatomy, deformed, extra fingers, watermark, signature, text, jpeg artifacts',
+        styleNegative: 'cartoon, illustration',
         steps: 30, cfg: 5, sampler: 'dpmpp_2m_sde_gpu', scheduler: 'karras', clipSkip: 1,
     },
 };
@@ -195,11 +196,13 @@ export function editInstruction(label) {
 }
 
 /** The instruction that turns the character's own picture into the picture a written prompt asks for. */
-export function pictureInstruction(purpose = '', prompt = '') {
+export function pictureInstruction(purpose = '', prompt = '', artStyle = '') {
     const what = String(prompt).trim().replace(/[\s.,;]+$/, '');
-    if (/background|scene|location|landscape/i.test(purpose)) return `Show only the place, with no people in it: ${what}. Keep the art style.`;
-    if (/full|body/i.test(purpose)) return `Show the same character in a full-body picture from head to toe: ${what}. Keep the same face, hairstyle, outfit and art style.`;
-    return `Show the same character in a new portrait: ${what}. Keep the same face, hairstyle, outfit and art style.`;
+    const restyle = artStyle.trim() && `Render in this style: ${artStyle.trim()}`;
+    if (/background|scene|location|landscape/i.test(purpose)) return `Show only the place, with no people in it: ${what}. ${restyle || 'Keep the art style.'}`;
+    const framing = /full|body/i.test(purpose) ? 'a full-body picture from head to toe' : 'a new portrait';
+    const keep = restyle ? `Keep the same face, hairstyle and outfit. ${restyle}` : 'Keep the same face, hairstyle, outfit and art style.';
+    return `Show the same character in ${framing}: ${what}. ${keep}`;
 }
 
 /** The FLUX VAE among a server's VAEs (ComfyUI's list; "ae.safetensors" is Black Forest Labs' own name for it). */
@@ -319,7 +322,7 @@ export function matureRating(rating = '') {
  * Turn a written prompt into the final positive/negative pair for a family, including rating control.
  * @returns {{ positive: string, negative: string }}
  */
-export function composePrompt({ prompt, negative = '', family = 'realistic', rating = '' }) {
+export function composePrompt({ prompt, negative = '', family = 'realistic', rating = '', customStyle = false }) {
     const f = FAMILIES[family] ?? FAMILIES.realistic;
     const sfw = !explicitAllowed(rating) && !matureRating(rating);
     const mature = matureRating(rating);
@@ -327,7 +330,8 @@ export function composePrompt({ prompt, negative = '', family = 'realistic', rat
     const ratingNeg = sfw ? (family === 'pony' ? 'rating_explicit, rating_questionable, nsfw, nude, ' : 'nsfw, nude, nipples, ')
         : mature ? (family === 'pony' ? 'rating_explicit, nude, nipples, ' : 'nude, nipples, explicit, ') : '';
     const positive = `${f.prefix}${ratingPos}${String(prompt ?? '').trim()}`.replace(/\s*,\s*,/g, ',').trim();
-    const neg = [ratingNeg + f.negative, cleanNegative(negative)].filter(Boolean).join(', ');
+    // A style chosen by the author takes precedence over SDXL's automatic photo bias.
+    const neg = [ratingNeg + f.negative, !customStyle && f.styleNegative, cleanNegative(negative)].filter(Boolean).join(', ');
     return { positive, negative: neg };
 }
 

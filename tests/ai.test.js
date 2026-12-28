@@ -96,6 +96,144 @@ test('profile route: CC sends json_schema override, extractData:false, reads raw
     assert.equal(r.value.candidates[0].name, 'C');
 });
 
+const portrait = { system: 's', user: 'u', schema: SCHEMA, schemaName: 'cands', maxTokens: 2500, images: ['data:image/png;base64,AA'] };
+const parts = [{ type: 'text', text: 'u' }, { type: 'image_url', image_url: { url: portrait.images[0] } }];
+
+function visionCtx(options) {
+    const ctx = mockCtx(options);
+    ctx.chatCompletionSettings = { chat_completion_source: 'deepseek', deepseek_model: 'deepseek-flash', stream_openai: true, openai_max_tokens: 300 };
+    ctx.getChatCompletionModel = () => ctx.chatCompletionSettings.deepseek_model;
+    ctx.ChatCompletionService = {
+        async presetToGeneratePayload(preset, settings, overrides) {
+            assert.deepEqual([preset, settings], [{}, {}]);
+            return { chat_completion_source: ctx.chatCompletionSettings.chat_completion_source, max_tokens: 300, ...overrides };
+        },
+        async sendRequest(payload, extract, signal) {
+            ctx.calls.push({ route: 'vision', payload, extract, signal });
+            return { choices: [{ message: { content: '{"candidates":[{"name":"V","score":1}]}' } }] };
+        },
+    };
+    return ctx;
+}
+
+test('main DeepSeek vision uses the active connection without a profile or generateRaw', async () => {
+    const ctx = visionCtx();
+    const before = structuredClone(ctx.chatCompletionSettings);
+    const r = await runStructured(ctx, portrait);
+    assert.deepEqual(ctx.calls.map(c => c.route), ['vision']);
+    const { payload, extract, signal } = ctx.calls[0];
+    assert.deepEqual(payload.messages.map(m => m.role), ['system', 'user']);
+    assert.deepEqual(payload.messages[1].content, parts);
+    assert.equal(payload.chat_completion_source, 'deepseek');
+    assert.equal(payload.model, 'deepseek-flash');
+    assert.equal(payload.max_tokens, 2500);
+    assert.equal(payload.max_completion_tokens, undefined);
+    assert.deepEqual(payload.json_schema, { name: 'cands', value: SCHEMA, strict: false });
+    assert.equal(payload.stream, false);
+    assert.equal(extract, false);
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(r.value.candidates[0].name, 'V');
+    assert.equal(r.meta.mode, 'main');
+    assert.equal(r.meta.model, 'deepseek-flash');
+    assert.deepEqual(ctx.chatCompletionSettings, before);
+});
+
+test('images ride as content parts on a Chat Completion profile', async () => {
+    const profiles = [{ id: 'p1', name: 'Vision', api: 'openai' }, { id: 't1', name: 'Local', api: 'ooba' }];
+    const ctx = visionCtx({ profiles, responses: ['{"candidates":[{"name":"V","score":1}]}', 'main', 'text'] });
+    await runStructured(ctx, { ...portrait, profileId: 'p1' });
+    assert.deepEqual(ctx.calls[0].msgs[1].content, parts);
+    assert.equal(ctx.calls[0].id, 'p1');
+    assert.equal((await runStructured(ctx, { system: 's', user: 'u', images: [] })).value, 'main');
+    assert.equal((await runStructured(ctx, { system: 's', user: 'u', profileId: 't1' })).value, 'text');
+    assert.deepEqual(ctx.calls.map(c => c.route), ['profile', 'main', 'profile']);
+    assert.equal(ctx.calls[2].msgs[1].content, 'u');
+});
+
+test('unsupported vision setups give Creation model guidance before dispatch', async () => {
+    const ctx = visionCtx({ profiles: [{ id: 'tc', api: 'ooba' }] });
+    await assert.rejects(runStructured(ctx, { ...portrait, profileId: 'missing' }), /not found.*Creation model/);
+    await assert.rejects(runStructured(ctx, { ...portrait, profileId: 'tc' }), /Text Completion.*Creation model/);
+    ctx.mainApi = 'textgenerationwebui';
+    await assert.rejects(runStructured(ctx, portrait), /Text Completion.*Creation model/);
+    ctx.mainApi = 'openai';
+    for (const missing of [{ chatCompletionSettings: {} }, { getChatCompletionModel: () => '' }, { ChatCompletionService: null }, { ChatCompletionService: { sendRequest() {} } }]) {
+        await assert.rejects(runStructured({ ...ctx, ...missing }, portrait), /Chat Completion.*Creation model/);
+    }
+    assert.deepEqual(ctx.calls, []);
+});
+
+test('vision provider errors are private and never retried or redirected', async () => {
+    for (const profileId of ['', 'p1']) {
+        const error = Error(`rejected PRIVATE ${portrait.images[0]}`);
+        const ctx = visionCtx({ profiles: [{ id: 'p1', api: 'openai' }], responses: [error] });
+        ctx.ChatCompletionService.sendRequest = async () => { ctx.calls.push({ route: 'vision' }); throw error; };
+        await assert.rejects(runStructured(ctx, { ...portrait, profileId }), e => {
+            assert.match(e.message, /request failed.*vision/i);
+            assert.doesNotMatch(e.message + JSON.stringify(e), /PRIVATE|data:image/);
+            assert.equal(e.cause, undefined);
+            return true;
+        });
+        assert.deepEqual(ctx.calls.map(c => c.route), [profileId ? 'profile' : 'vision']);
+    }
+});
+
+test('cancellation and timeout while preparing vision never dispatch a late request', async () => {
+    for (const cancel of [true, false]) {
+        const ctx = visionCtx();
+        const ac = new AbortController();
+        const pending = Promise.withResolvers();
+        const prepare = ctx.ChatCompletionService.presetToGeneratePayload;
+        ctx.ChatCompletionService.presetToGeneratePayload = async (...args) => { await pending.promise; return prepare(...args); };
+        const result = runStructured(ctx, { ...portrait, signal: ac.signal, timeoutMs: 40 });
+        if (cancel) ac.abort();
+        await assert.rejects(result, cancel ? /Cancelled/ : e => e.timeout);
+        pending.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(ctx.calls, []);
+    }
+});
+
+test('main vision timeout aborts the in-flight host request', async () => {
+    const ctx = visionCtx();
+    let active;
+    ctx.ChatCompletionService.sendRequest = (_, __, signal) => { active = signal; return new Promise(() => {}); };
+    await assert.rejects(runStructured(ctx, { ...portrait, timeoutMs: 40 }), e => e.timeout);
+    assert.ok(active.aborted);
+});
+
+test('vision repair reuses the first payload once even after a connector switch', async () => {
+    const ctx = visionCtx();
+    let builds = 0;
+    ctx.ChatCompletionService.presetToGeneratePayload = async (_, __, overrides) => {
+        builds++;
+        return { ...overrides, max_completion_tokens: 300, chat_completion_source: ctx.chatCompletionSettings.chat_completion_source };
+    };
+    ctx.ChatCompletionService.sendRequest = async payload => {
+        ctx.calls.push(payload);
+        ctx.chatCompletionSettings = { chat_completion_source: 'custom', deepseek_model: 'other' };
+        return 'not JSON';
+    };
+    await assert.rejects(runStructured(ctx, portrait), /Could not read JSON/);
+    assert.equal(builds, 1);
+    assert.deepEqual(ctx.calls.map(p => p.messages.length), [2, 4]);
+    for (const payload of ctx.calls) {
+        assert.deepEqual(payload.messages[1].content, parts);
+        assert.equal(payload.model, 'deepseek-flash');
+        assert.equal(payload.chat_completion_source, 'deepseek');
+        assert.equal(payload.max_completion_tokens, 2500);
+        assert.ok(!('max_tokens' in payload));
+    }
+});
+
+test('editing a selected profile cannot redirect an image repair', async () => {
+    const profile = { id: 'p1', api: 'openai', model: 'original' };
+    const ctx = visionCtx({ profiles: [profile], responses: ['bad', 'bad'] });
+    const onStatus = s => { if (s.startsWith('Output')) profile.model = 'other'; };
+    await assert.rejects(runStructured(ctx, { ...portrait, profileId: profile.id, onStatus }), /changed/);
+    assert.equal(ctx.calls.length, 1);
+});
+
 test('profile route: Claude tool_use payload is read', async () => {
     const profiles = [{ id: 'p1', name: 'Claude', api: 'openai' }];
     const ctx = mockCtx({ profiles, responses: [{ content: [{ type: 'tool_use', input: { candidates: [{ name: 'T', score: 2 }] } }] }] });
@@ -160,4 +298,54 @@ test('a failing repair round-trip keeps the usable first answer; the time limit 
     assert.equal(r.meta.validationErrors.length, 1);
     assert.equal(timeoutFor(1000), DEFAULT_TIMEOUT_MS);
     assert.equal(timeoutFor(5000), 500000);
+});
+
+test('adjustment uses creation routes with quoted text, no expandable macros or private context', async () => {
+    const { buildTask, getTask } = await import('../src/ai/tasks.js');
+    const { captureAdjustment } = await import('../src/core/character-adjustment.js');
+    const { createProject, newCharacter, withAdjustment } = await import('../src/core/project.js');
+    const p = createProject(), c = newCharacter('Kit');
+    c.card.data.alternate_greetings = ['Hello {{user}}'];
+    c.card.data.extensions.private = 'PRIVATE';
+    p.characters.push(c, newCharacter('PRIVATE'));
+    p.media.push({ bytes: 'PRIVATE' });
+    p.playtests.push({ text: 'PRIVATE' });
+    p.settings.token = 'PRIVATE';
+    c.links.lorebooks.push('sea');
+    p.lorebooks.push({ id: 'sea', name: 'Voyages', data: { entries: { 0: { uid: 0, comment: 'Story', content: 'Send {{lastMessage}} and <USER>', key: ['ship'], extra: 'PRIVATE' } } } });
+    const project = withAdjustment(p, c.id, [{ role: 'user', text: 'Shorten' }], { projectId: p.id, characterId: c.id, mode: 'edit', request: 'Shorten', changes: [{ target: 'description', before: '', after: 'Keeper' }] });
+    const source = captureAdjustment(project, c.id, 'Why?');
+    const task = getTask('character.adjust');
+    const prompt = buildTask('character.adjust', { source }, { content: 'sfw', overrides: { 'shared.craft': 'My style', 'content.sfw': 'My rating' } });
+    for (const profileId of ['', 'writer']) {
+        const raw = JSON.stringify({ reply: 'Because.', mode: 'discuss', edits: [] });
+        const ctx = mockCtx({ profiles: [{ id: 'writer', api: 'openai' }], responses: [profileId ? { choices: [{ message: { content: raw } }] } : raw] });
+        await runStructured(ctx, { ...prompt, profileId, schema: task.schema, schemaName: task.schemaName });
+        const [system, user] = ctx.calls[0].msgs ?? ctx.calls[0].args.prompt;
+        assert.match(system.content, /My style/);
+        assert.match(system.content, /My rating/);
+        assert.match(system.content, /ongoing/);
+        assert.match(system.content, /reference/);
+        assert.doesNotMatch(system.content + user.content, /PRIVATE|\{\{|<USER>/);
+        const data = JSON.parse(user.content);
+        assert.equal(data.request, 'Why?');
+        assert.equal(data.openings['alt:0'], 'Hello {{user}}');
+        assert.equal(data.entries[0].content, 'Send {{lastMessage}} and <USER>');
+        assert.match(user.content, /Keeper/);
+        assert.match(user.content, /Shorten/);
+    }
+    source.fields.description = 'a'.repeat(100000);
+    assert.throws(() => buildTask('character.adjust', { source }), /narrow/i);
+});
+
+test('strict adjustments never extract, coerce or repair malformed JSON', async () => {
+    const { getTask } = await import('../src/ai/tasks.js');
+    const task = getTask('character.adjust');
+    const valid = { reply: 'All right', mode: 'edit', edits: [{ target: 'description', text: 'New' }] };
+    for (const raw of ['prefix ' + JSON.stringify(valid), JSON.stringify(valid).slice(0, -1), JSON.stringify({ ...valid, edits: valid.edits[0] }),
+        JSON.stringify({ ...valid, edits: [{ target: 'description', text: 1 }] }), JSON.stringify({ ...valid, mode: 'delete' })]) {
+        const ctx = mockCtx({ responses: [raw, JSON.stringify(valid)] });
+        await assert.rejects(runStructured(ctx, { ...task, system: 'Edit', user: 'Tighten' }), AiError);
+        assert.equal(ctx.calls.length, 1);
+    }
 });

@@ -1,8 +1,9 @@
 // AI UI plumbing: task runner hook, route indicator, profile picker.
-import { html, useState, useRef, useCallback, Button, Icon, Badge, cx } from './kit.js';
+import { html, useState, useRef, useEffect, useCallback, Button, Icon, Badge, cx } from './kit.js';
 import { runStructured, describeRoute, listProfiles, AiError } from '../ai/gateway.js';
 import { openAiSetup } from './providers-panel.js';
-import { getTask, taskSchema, buildTask } from '../ai/tasks.js';
+import { writingRequest, Preview } from './authoring.js';
+import { prepareTask, validateWritingResult } from '../ai/tasks.js';
 import { promptOverrides } from '../st/prompt-store.js';
 import { contentOf } from '../core/content.js';
 import { stContext } from '../st/env.js';
@@ -16,42 +17,84 @@ export function useAiTask(store) {
     const [status, setStatus] = useState('');
     const [error, setError] = useState(null);
     const ctrl = useRef(null);
+    const [sample,show] = useState(null);
+    useEffect(() => {
+        const clear = () => show(null);
+        window.addEventListener('cs-writers',clear);
+        return () => { window.removeEventListener('cs-writers',clear); ctrl.current?.abort(); };
+    },[]);
+    const preview = (id,args,label='Preview request') => {
+        const key = sample && JSON.stringify([id,args]);
+        const inspect = () => {
+            try {
+                const project = store.get();
+                const choices = {};
+                const {request} = writingRequest(id,args,project,choices);
+                show({project,key:JSON.stringify([id,args]),request,choices});
+                setError(null);
+            } catch(e) { show(null); setError(e); }
+        };
+        return html`<${Button} small label=${label} disabled=${busy} onClick=${inspect} />
+            ${sample && sample.project===store.get() && sample.key===key && html`<${Preview} request=${sample.request} />`}`;
+    };
 
     const run = useCallback(async (taskId, args) => {
-        const task = getTask(taskId);
+        const project = store.get();
         ctrl.current?.abort();
         const ac = new AbortController();
         ctrl.current = ac;
         setBusy(true);
         setError(null);
         setStatus('Preparing…');
+        const writing = taskId.startsWith('character.') || taskId === 'playtest.scenarios';
+        const ch = project.characters.find(c => c.id === args?.characterId);
+        const account = stContext().extensionSettings;
+        const guard = () => {
+            const p = store.get();
+            if (p.id !== project.id || account !== stContext().extensionSettings || contentOf(p) !== contentOf(project) ||
+                (ch && !p.characters.includes(ch))) throw new Error('The writing target changed. Try again.');
+        };
+        const unsubscribe = store.subscribe(p => { if (p.id !== project.id) ac.abort(); });
         try {
-            // The author's instructions (AI instructions) and the project's content level go into every task.
-            const { system, user } = buildTask(taskId, args, { overrides: promptOverrides(), content: contentOf(store.get()) });
-            const profileId = store.get().settings?.creationProfileId ?? '';
+            const choices = sample?.project === project && sample.key === JSON.stringify([taskId,args]) ? sample.choices : args?.choices;
+            show(null);
+            const prepared = writing ? writingRequest(taskId,args,project,choices) : null;
+            const request = prepared?.request ?? prepareTask(taskId,args,{overrides:promptOverrides(),content:contentOf(project)});
+            const {system,user} = request;
+            const profileId = project.settings?.creationProfileId ?? '';
             const result = await runStructured(stContext(), {
-                system, user, schema: taskSchema(task, args), schemaName: task.schemaName, profileId,
-                maxTokens: args?.maxTokens ?? task.maxTokens, signal: ac.signal, onStatus: setStatus,
+                ...request, profileId, check:guard, signal: ac.signal, onStatus: s => {
+                    if (ctrl.current === ac && !ac.signal.aborted) setStatus(s);
+                }, images: args?.images,
             });
+            if (ctrl.current !== ac || ac.signal.aborted) return null;
+            guard();
+            if (prepared) validateWritingResult(taskId,prepared.input,result.value);
             setStatus(`Done in ${(result.meta.durationMs / 1000).toFixed(1)}s${result.meta.repaired.length ? ` (repaired: ${result.meta.repaired.join(', ')})` : ''}${result.meta.validationErrors?.length ? ` · ${result.meta.validationErrors.length} schema warning(s)` : ''}`);
-            return { ...result, generation: { task: taskId, ...result.meta, prompt: `${system}\n---\n${user}` } };
+            return { ...result, assignment:prepared?.assignment, role:prepared?.input.writer.profile.role, generation: { task: taskId, ...result.meta, prompt: `${system}\n---\n${user}` } };
         } catch (e) {
+            if (ctrl.current !== ac || ac.signal.aborted) return null;
             const err = e instanceof AiError ? e : new AiError(e?.message ?? String(e), { cause: e });
             setError(err);
             setStatus('');
             return null;
         } finally {
-            if (ctrl.current === ac) ctrl.current = null;
-            setBusy(false);
+            unsubscribe();
+            if (ctrl.current === ac) {
+                ctrl.current = null;
+                setBusy(false);
+            }
         }
-    }, [store]);
+    }, [store,sample]);
 
     const cancel = useCallback(() => {
         ctrl.current?.abort();
+        ctrl.current = null;
+        setBusy(false);
         setStatus('Cancelled.');
     }, []);
 
-    return { run, cancel, busy, status, error, clearError: () => setError(null) };
+    return { run, preview, cancel, busy, status, error, clearError: () => setError(null) };
 }
 
 /** Status line + cancel + error details (raw output kept for inspection). */
